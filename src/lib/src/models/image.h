@@ -20,6 +20,7 @@ class QDateTime;
 class QPixmap;
 class QSettings;
 class Site;
+struct MetadataDatabaseEntry;
 
 class Image : public QObject, public Downloadable
 {
@@ -115,6 +116,11 @@ class Image : public QObject, public Downloadable
 		QString processFile(const QString &path, const QString &destination = QString());
 		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
+		// Metadata
+		bool updateMetadata(const QString &path);
+		MetadataDatabaseEntry metadataDatabaseEntry() const;
+		QList<MetadataDatabaseEntry> knownSources(Profile *profile) const;
+
 		// Tokens
 		template <typename T>
 		T token(const QString &name, const T &defaultValue = T()) const
@@ -132,6 +138,8 @@ class Image : public QObject, public Downloadable
 		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
 		QString fixExtension(const QString &path, QString &ext, const QString &destination = QString());
 		QString convertFile(const QString &path, QString &ext, const QString &destination = QString());
+		void writeMetadata(const QString &path, const QString &ext);
+		void saveToMetadataDatabase();
 
 	public slots:
 		void loadDetails(bool rateLimit = false);
