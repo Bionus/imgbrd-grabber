@@ -1,5 +1,6 @@
 #include "downloader/image-downloader.h"
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -102,16 +103,24 @@ void ImageDownloader::save()
 	// Try to build a path first if we don't need tags for the filename, to check for the "same dir" MD5 setting
 	const int filenameTagLevel = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const bool filenameNeedExactTags = filenameTagLevel == 2 || (filenameTagLevel == 1 && m_image->hasUnknownTag());
-	const QStringList paths = m_paths.isEmpty() ? m_image->paths(m_filename, m_path, m_count) : m_paths;
+	const QStringList paths = m_image->paths(m_filename, m_path, m_count);
 	const QString md5Path = !filenameNeedExactTags && !paths.isEmpty() ? paths.first() : QString();
+
+	// Whether we might update the metadata of files that already exist, in which case we can't skip loading their details
+	const bool updateMetadata = shouldUpdateMetadata();
+	const auto fileExists = [](const QString &path) { return QFile::exists(path); };
+	const QStringList &destinations = !m_paths.isEmpty() ? m_paths : paths;
+	const bool destinationsExist = !destinations.isEmpty() && std::all_of(destinations.constBegin(), destinations.constEnd(), fileExists);
 
 	// Existing destinations can still need frame timings for a ugoira retry.
 	const bool blacklistNeedTags = m_blacklist != nullptr && !m_blacklist->isEmpty() && m_image->tags().isEmpty();
-	const bool existing = !m_force && !blacklistNeedTags && !filenameNeedExactTags && !m_filename.needTemporaryFile(m_image->tokens(m_profile)) && !paths.isEmpty()
-		&& std::all_of(paths.constBegin(), paths.constEnd(), [](const QString &path) { return QFile::exists(path); });
-	const QString md5action = existing ? QString() : m_profile->md5Action(m_image->md5(), md5Path).first;
-	if (existing || (md5action == "ignore" && !m_force)) {
-		if (std::any_of(paths.constBegin(), paths.constEnd(), [this](const QString &path) { return needsUgoiraConversion(path); })) {
+	const bool retryUgoira = std::any_of(destinations.constBegin(), destinations.constEnd(), [this](const QString &path) { return needsUgoiraConversion(path); });
+	const bool existing = !m_force && !updateMetadata && !blacklistNeedTags && !filenameNeedExactTags && !m_filename.needTemporaryFile(m_image->tokens(m_profile)) && destinationsExist;
+	const auto md5Result = existing ? QPair<QString, QString>() : m_profile->md5Action(m_image->md5(), md5Path);
+	const QString &md5action = md5Result.first;
+	const bool md5Exists = md5action == "ignore" && !md5Result.second.isEmpty() && QFile::exists(md5Result.second);
+	if (existing || (md5action == "ignore" && !m_force && !(updateMetadata && md5Exists))) {
+		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 			m_image->loadUgoiraDetails();
 		} else {
@@ -120,20 +129,25 @@ void ImageDownloader::save()
 		return;
 	}
 
+	// Existing files whose metadata will be updated don't need to be downloaded again
+	const bool existingToUpdate = !m_force && updateMetadata && (destinationsExist || md5Exists);
+
 	// A local MD5 duplicate does not need a file URL, but may still need details for naming or post-save operations.
 	const bool reuseFile = !m_force && m_size != Image::Size::Thumbnail && !md5Path.isEmpty()
 		&& !m_filename.needTemporaryFile(m_image->tokens(m_profile))
 		&& (md5action == "copy" || md5action == "move" || md5action == "link" || md5action == "hardlink");
 	const QStringList forcedTokens = m_image->parentSite()->getApis().first()->forcedTokens();
-	const bool needFileUrl = !reuseFile && (forcedTokens.contains("*") || forcedTokens.contains("file_url"));
-	const bool needUgoiraData = m_image->extension() == QStringLiteral("zip") && m_profile->getSettings()->value("Save/ConvertUgoira", false).toBool();
+	const bool needFileUrl = !reuseFile && !existingToUpdate && (forcedTokens.contains("*") || forcedTokens.contains("file_url"));
+	const bool needUgoiraData = (retryUgoira || !existingToUpdate) && m_image->extension() == QStringLiteral("zip") && m_profile->getSettings()->value("Save/ConvertUgoira", false).toBool();
 
 	// If we use direct saving or don't want to load tags, we directly save the image
 	const int globalNeedTags = needExactTags(m_profile->getSettings());
 	const int localNeedTags = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const int needTags = qMax(globalNeedTags, localNeedTags);
 	const bool filenameNeedTags = needTags == 2 || (needTags == 1 && m_image->hasUnknownTag());
-	const bool needDetails = blacklistNeedTags || needFileUrl || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
+	const int metadataTagLevel = existingToUpdate ? metadataNeedExactTags(m_profile->getSettings()) : 0;
+	const bool metadataNeedTags = metadataTagLevel == 2 || (metadataTagLevel == 1 && m_image->hasUnknownTag());
+	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
 	if (!needDetails && !needUgoiraData) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
@@ -141,7 +155,7 @@ void ImageDownloader::save()
 
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 	if (needDetails) {
-		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags), Logger::Info);
+		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags), Logger::Info);
 		m_image->loadDetails();
 	} else {
 		// Danbooru accepts API keys on the JSON metadata endpoint but rejects them on HTML posts.
@@ -185,6 +199,14 @@ int ImageDownloader::needExactTags(QSettings *settings) const
 		}
 	}
 
+	// Check metadata
+	return qMax(need, metadataNeedExactTags(settings));
+}
+
+int ImageDownloader::metadataNeedExactTags(QSettings *settings) const
+{
+	int need = 0;
+
 	// Check Exiftool metadata
 	for (const auto &pair : getMetadataExiftool(settings)) {
 		need = qMax(need, Filename(pair.second).needExactTags(nullptr, settings));
@@ -204,6 +226,62 @@ int ImageDownloader::needExactTags(QSettings *settings) const
 	#endif
 
 	return need;
+}
+
+/**
+ * Check whether the metadata of already existing files for this image should be updated.
+ *
+ * @param paths The existing files, used to get a date if the image does not have one.
+ */
+bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
+{
+	if (m_force || !m_postSave || m_size == Image::Size::Thumbnail) {
+		return false;
+	}
+
+	QSettings *settings = m_profile->getSettings();
+	if (!settings->value("Save/MetadataUpdateExisting", false).toBool()) {
+		return false;
+	}
+
+	// No age limit
+	const int maxAge = settings->value("Save/MetadataUpdateMaxAge", 0).toInt();
+	if (maxAge <= 0) {
+		return true;
+	}
+
+	// Use the post date, or fallback to the file date if the image doesn't have one
+	QDateTime date = m_image->createdAt();
+	if (!date.isValid()) {
+		for (const QString &path : paths) {
+			const QFileInfo info(path);
+			if (info.exists()) {
+				date = info.birthTime().isValid() ? info.birthTime() : info.lastModified();
+				break;
+			}
+		}
+	}
+
+	// If we can't know the age, we only skip loading the details when we have no file to check yet
+	if (!date.isValid()) {
+		return true;
+	}
+
+	return date.secsTo(QDateTime::currentDateTime()) <= static_cast<qint64>(maxAge) * 24 * 60 * 60;
+}
+
+/**
+ * Update the metadata of the given existing files, if enabled in the settings.
+ */
+void ImageDownloader::updateExistingMetadata(const QStringList &paths)
+{
+	if (!shouldUpdateMetadata(paths)) {
+		return;
+	}
+
+	for (const QString &path : paths) {
+		m_image->updateMetadata(path);
+	}
 }
 
 void ImageDownloader::abort()
@@ -279,6 +357,10 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 		}
 		if (allExists) {
 			log(QStringLiteral("File already exists: `%1`").arg(m_paths.first()), Logger::Info);
+			if (m_addMd5) {
+				registerExistingFiles(m_profile, m_image->md5(), m_paths);
+			}
+			updateExistingMetadata(m_paths);
 			auto results = makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk);
 			processExistingFiles(results);
 			emit saved(m_image, results);
@@ -287,6 +369,9 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 
 		// If we don't need any loading, we can return already
 		Image::SaveResult res = m_image->preSave(m_temporaryPath, m_size, m_paths.first());
+		if (res == Image::SaveResult::AlreadyExistsMd5 && shouldUpdateMetadata()) {
+			updateExistingMetadata(m_profile->md5Exists(m_image->md5()));
+		}
 		if (res != Image::SaveResult::NotLoaded && (res != Image::SaveResult::AlreadyExistsDeletedMd5 || !m_forceExisting)) {
 			QList<ImageSaveResult> preResult {{ m_paths.first(), m_size, res }};
 
@@ -465,19 +550,10 @@ bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 
 void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results)
 {
-	QStringList existingPaths;
 	for (auto &result : results) {
-		if (result.result != Image::SaveResult::AlreadyExistsDisk) {
-			continue;
-		}
-		if (needsUgoiraConversion(result.path)) {
+		if (result.result == Image::SaveResult::AlreadyExistsDisk && needsUgoiraConversion(result.path)) {
 			result = retryUgoiraConversion(result.path);
-		} else if (m_addMd5) {
-			existingPaths.append(result.path);
 		}
-	}
-	if (!existingPaths.isEmpty()) {
-		registerExistingFiles(m_profile, m_image->md5(), existingPaths);
 	}
 }
 
@@ -600,7 +676,9 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 	// New files are processed in the temporary directory, so that no temporary file is ever created at their destination
 	if (useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied)) {
-		return processAndMove(saveResult);
+		auto results = processAndMove(saveResult);
+		processExistingFiles(results);
+		return results;
 	}
 
 	QString suffix;
@@ -612,6 +690,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 	QFile tmp(m_temporaryPath + suffix);
 	bool moved = false;
+	QStringList existingPaths;
 
 	QList<ImageSaveResult> result;
 	for (const QString &file : qAsConst(m_paths)) {
@@ -620,6 +699,9 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		// Don't overwrite already existing files
 		if (QFile::exists(file) || (!suffix.isEmpty() && QFile::exists(path))) {
 			log(QStringLiteral("File already exists: `%1`").arg(file), Logger::Info);
+			if (suffix.isEmpty() && m_addMd5) {
+				existingPaths.append(file);
+			}
 			result.append({ path, size, Image::SaveResult::AlreadyExistsDisk });
 			continue;
 		}
@@ -662,6 +744,10 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 			path = m_image->postSave(path, size, saveResult, m_addMd5, m_startCommands, m_count);
 		}
 		result.append({ path, size, saveResult });
+	}
+
+	if (!existingPaths.isEmpty()) {
+		registerExistingFiles(m_profile, m_image->md5(), existingPaths);
 	}
 
 	if (suffix.isEmpty()) {
