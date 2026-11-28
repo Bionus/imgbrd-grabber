@@ -447,6 +447,10 @@ OptionsWindow::OptionsWindow(Profile *profile, ThemeLoader *themeLoader, QWidget
 	ui->checkViewerViewSamples->setChecked(settings->value("Viewer/viewSamples", false).toBool());
 	ui->checkViewerScaleUp->setChecked(settings->value("Viewer/scaleUp", false).toBool());
 	ui->checkViewerUseVideoPlayer->setChecked(settings->value("Viewer/useVideoPlayer", true).toBool());
+	ui->checkViewerForceMpv->setChecked(settings->value("Viewer/forceMpv", false).toBool());
+	ui->lineViewerMpvPath->setText(settings->value("Viewer/mpvPath", "mpv").toString());
+	ui->lineViewerMpvInput->setText(settings->value("Viewer/mpvInput").toString());
+	ui->lineViewerStreamSavePath->setText(settings->value("Viewer/streamSavePath").toString());
 	ui->checkViewerVideoControls->setChecked(settings->value("Viewer/showVideoPlayerControls", true).toBool());
 	ui->checkViewerGifControls->setChecked(settings->value("Viewer/showGifPlayerControls", true).toBool());
 	const QStringList imageTagOrder { "type", "name", "count" };
@@ -1571,6 +1575,10 @@ void OptionsWindow::save()
 	settings->setValue("Viewer/viewSamples", ui->checkViewerViewSamples->isChecked());
 	settings->setValue("Viewer/scaleUp", ui->checkViewerScaleUp->isChecked());
 	settings->setValue("Viewer/useVideoPlayer", ui->checkViewerUseVideoPlayer->isChecked());
+	settings->setValue("Viewer/forceMpv", ui->checkViewerForceMpv->isChecked());
+	settings->setValue("Viewer/mpvPath", ui->lineViewerMpvPath->text());
+	settings->setValue("Viewer/mpvInput", ui->lineViewerMpvInput->text());
+	settings->setValue("Viewer/streamSavePath", ui->lineViewerStreamSavePath->text());
 	settings->setValue("Viewer/showVideoPlayerControls", ui->checkViewerVideoControls->isChecked());
 	settings->setValue("Viewer/showGifPlayerControls", ui->checkViewerGifControls->isChecked());
 	const QStringList imageTagOrder { "type", "name", "count" };

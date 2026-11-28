@@ -2,9 +2,15 @@
 #include <QAudioOutput>
 #include <QFileInfo>
 #include <QMediaPlayer>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QMessageBox>
 #include <QSettings>
 #include <QStyle>
 #include <QTime>
+#include <QUrl>
 #include <QVideoWidget>
 #include "ui_video-player.h"
 
@@ -64,10 +70,60 @@ bool VideoPlayer::supports(const QString &file)
 
 void VideoPlayer::load(const QString &file)
 {
+	if (m_settings->value("Viewer/forceMpv", false).toBool()) {
+		QStringList args;
+		const QString input = m_settings->value("Viewer/mpvInput").toString().trimmed();
+		if (!input.isEmpty()) args << "--input-conf=" + input;
+		args << "--" << file;
+		QProcess::startDetached(m_settings->value("Viewer/mpvPath", "mpv").toString(), args);
+		return;
+	}
 	m_mediaPlayer->setSource(QUrl::fromLocalFile(file));
 	positionChanged(0);
 
 	m_mediaPlayer->play();
+}
+
+void VideoPlayer::loadStream(const QString &url, const QString &targetPath)
+{
+	const QString mpvPath = m_settings->value("Viewer/mpvPath", "mpv").toString().trimmed();
+	if (mpvPath.isEmpty()) return;
+
+	const QString scriptDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/mpv";
+	if (!QDir().mkpath(scriptDirectory)) return;
+	const QString scriptPath = scriptDirectory + "/streamsave.lua";
+	QFile source(":/mpv/streamsave.lua");
+	if (!source.open(QIODevice::ReadOnly)) return;
+	const QByteArray script = source.readAll();
+	QFile output(scriptPath);
+	if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate) || output.write(script) != script.size()) return;
+
+	const QFileInfo target(targetPath);
+	QDir().mkpath(target.absolutePath());
+	QString streamTitle = target.completeBaseName();
+	QString outputPath = target.absoluteFilePath();
+	for (int suffix = 1; QFile::exists(outputPath); ++suffix) {
+		streamTitle = target.completeBaseName() + QStringLiteral("-") + QString::number(suffix);
+		outputPath = target.absolutePath() + QDir::separator() + streamTitle + QStringLiteral(".") + target.suffix();
+	}
+	const auto mpvSubOption = [](const QString &value) {
+		return QStringLiteral("%") + QString::number(value.size()) + QStringLiteral("%") + value;
+	};
+	const QString scriptOptions = QStringLiteral("streamsave-dump_mode=continuous,streamsave-autostart=yes,streamsave-output_label=overwrite,streamsave-save_directory=")
+		+ mpvSubOption(target.absolutePath())
+		+ QStringLiteral(",streamsave-force_title=") + mpvSubOption(streamTitle)
+		+ QStringLiteral(",streamsave-force_extension=") + mpvSubOption("." + target.suffix());
+	QStringList args;
+	args << "--ytdl=yes" << "--script=" + scriptPath
+		 << "--script-opts=" + scriptOptions
+		 << "--cache=yes" << "--cache-pause=yes" << "--cache-pause-initial=yes" << "--cache-pause-wait=3"
+		 << "--demuxer-max-bytes=1GiB" << "--demuxer-max-back-bytes=1GiB";
+	const QString customInput = m_settings->value("Viewer/mpvInput").toString().trimmed();
+	if (!customInput.isEmpty()) args << "--input-conf=" + customInput;
+	args << "--" << url;
+	if (!QProcess::startDetached(mpvPath, args)) {
+		QMessageBox::warning(this, tr("mpv"), tr("Could not start mpv. Check the configured executable path."));
+	}
 }
 
 void VideoPlayer::unload()

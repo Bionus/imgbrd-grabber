@@ -137,7 +137,7 @@ ViewerWindow::ViewerWindow(QList<QSharedPointer<Image>> images, const QSharedPoi
 	m_gifPlayer = new GifPlayer(m_settings, getAlignments("imagePositionAnimation"), this);
 	m_stackedWidget->addWidget(m_gifPlayer);
 
-	if (m_settings->value("Viewer/useVideoPlayer", true).toBool()) {
+	if (m_settings->value("Viewer/useVideoPlayer", true).toBool() || m_settings->value("Viewer/forceMpv", false).toBool()) {
 		// getAlignments("imagePositionVideo")
 		m_videoPlayer = new VideoPlayer(m_settings, this);
 		m_stackedWidget->addWidget(m_videoPlayer);
@@ -589,6 +589,19 @@ void ViewerWindow::setfavorite()
 
 void ViewerWindow::load(bool force)
 {
+	if (m_image->isVideo() && m_settings->value("Viewer/forceMpv", false).toBool() && m_videoPlayer != nullptr) {
+		QStringList targets = m_image->paths(m_settings->value("Save/filename").toString(), m_settings->value("Save/path").toString(), 0);
+		QString target = targets.isEmpty() ? m_profile->tempPath() + QDir::separator() + m_image->name() + "." + m_image->extension() : targets.first();
+		const QString streamedDirectory = m_settings->value("Viewer/streamSavePath").toString().trimmed();
+		if (!streamedDirectory.isEmpty()) target = streamedDirectory + QDir::separator() + QFileInfo(target).fileName();
+		const QUrl streamUrl = m_image->fileUrl().isValid() && !m_image->fileUrl().isEmpty() ? m_image->fileUrl() : m_image->pageUrl();
+		m_videoPlayer->loadStream(streamUrl.toString(), target);
+		m_loadedImage = true;
+		m_finished = true;
+		ui->progressBarDownload->hide();
+		showThumbnail();
+		return;
+	}
 	const Image::Size size = m_image->preferredDisplaySize();
 	log(QStringLiteral("Loading image from `%1`").arg(m_image->url(size).toString()));
 
@@ -864,6 +877,12 @@ void ViewerWindow::pendingUpdate()
 
 void ViewerWindow::draw()
 {
+	if (m_image->isVideo() && m_settings->value("Viewer/forceMpv", false).toBool()) {
+		if (!m_imagePath.isEmpty()) m_videoPlayer->load(m_imagePath);
+		m_labelImage->setPixmap(m_image->previewImage());
+		m_stackedWidget->setCurrentWidget(m_labelImage);
+		return;
+	}
 	// Videos don't get drawn
 	if (m_image->isVideo() && !m_settings->value("Viewer/useVideoPlayer", true).toBool()) {
 		return;

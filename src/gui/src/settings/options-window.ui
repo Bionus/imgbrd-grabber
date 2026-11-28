@@ -2912,6 +2912,29 @@
           </property>
          </widget>
         </item>
+        <item row="19" column="0" colspan="2">
+         <widget class="QCheckBox" name="checkViewerForceMpv">
+          <property name="text"><string>Use mpv for videos (stream and save while playing)</string></property>
+         </widget>
+        </item>
+        <item row="20" column="0">
+         <widget class="QLabel" name="labelViewerMpvPath"><property name="text"><string>mpv executable</string></property></widget>
+        </item>
+        <item row="20" column="1">
+         <widget class="QLineEdit" name="lineViewerMpvPath"><property name="placeholderText"><string>mpv</string></property></widget>
+        </item>
+        <item row="21" column="0">
+         <widget class="QLabel" name="labelViewerMpvInput"><property name="text"><string>mpv input.conf</string></property></widget>
+        </item>
+        <item row="21" column="1">
+         <widget class="QLineEdit" name="lineViewerMpvInput"><property name="placeholderText"><string>Optional path to input.conf</string></property></widget>
+        </item>
+        <item row="22" column="0">
+         <widget class="QLabel" name="labelViewerStreamSavePath"><property name="text"><string>Stream save folder</string></property></widget>
+        </item>
+        <item row="22" column="1">
+         <widget class="QLineEdit" name="lineViewerStreamSavePath"><property name="placeholderText"><string>Blank uses Grabber's normal save folder</string></property></widget>
+        </item>
         <item row="15" column="0" colspan="2">
          <widget class="QCheckBox" name="checkViewerVideoControls">
           <property name="text">
@@ -6153,6 +6176,10 @@
   <tabstop>buttonImageBackgroundColor</tabstop>
   <tabstop>checkViewerScaleUp</tabstop>
   <tabstop>checkViewerUseVideoPlayer</tabstop>
+  <tabstop>checkViewerForceMpv</tabstop>
+  <tabstop>lineViewerMpvPath</tabstop>
+  <tabstop>lineViewerMpvInput</tabstop>
+  <tabstop>lineViewerStreamSavePath</tabstop>
   <tabstop>checkViewerRememberDrawer</tabstop>
   <tabstop>checkViewerRememberGeometry</tabstop>
   <tabstop>checkButtonPrev</tabstop>

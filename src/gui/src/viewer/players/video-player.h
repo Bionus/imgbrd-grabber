@@ -27,6 +27,7 @@ class VideoPlayer : public Player
 
 		bool supports(const QString &file) override;
 		void load(const QString &file) override;
+		void loadStream(const QString &url, const QString &targetPath);
 		void unload() override;
 		int duration() override;
 

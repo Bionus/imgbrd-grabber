@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="mpv/streamsave.lua">mpv/streamsave.lua</file>
         <file>images/icon.ico</file>
         <file>images/noimage.png</file>
         <file>images/icon.png</file>
