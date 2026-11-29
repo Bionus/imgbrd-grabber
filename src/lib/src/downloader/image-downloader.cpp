@@ -313,7 +313,6 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
 	for (const QString &path : existing) {
 		const QString sidecar = m_image->onlySidecarPath(path);
 		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
-			log(QStringLiteral("The sidecar file of `%1` is missing").arg(path), Logger::Info);
 			ret.append(path);
 		}
 	}
@@ -326,6 +325,10 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
 void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 {
 	for (const QString &path : metadataToUpdate(paths)) {
+		const QString sidecar = m_image->onlySidecarPath(path);
+		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
+			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
+		}
 		m_image->updateMetadata(path);
 	}
 }
