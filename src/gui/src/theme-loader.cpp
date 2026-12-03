@@ -12,9 +12,27 @@ ThemeLoader::ThemeLoader(QString path, QSettings *settings, QObject *parent)
 	connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, &ThemeLoader::themeFileChanged);
 }
 
+void ThemeLoader::migrateSettings(QSettings *settings)
+{
+	// The "QDarkStyleSheet" theme was renamed to "OldDark"
+	if (settings->value("theme").toString() == QLatin1String("QDarkStyleSheet")) {
+		settings->setValue("theme", "OldDark");
+	}
+}
+
 QStringList ThemeLoader::getAllThemes() const
 {
-	return QDir(m_path).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+	QStringList themes = QDir(m_path).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+
+	// Always show built-in themes first, in a fixed order
+	static const QStringList builtinThemes { "Default", "Light", "Dark", "OldDark" };
+	for (auto it = builtinThemes.crbegin(); it != builtinThemes.crend(); ++it) {
+		if (themes.removeOne(*it)) {
+			themes.prepend(*it);
+		}
+	}
+
+	return themes;
 }
 
 
