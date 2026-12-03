@@ -138,10 +138,7 @@ int main(int argc, char *argv[])
 	profile.purgeTemp(24 * 60 * 60);
 	QSettings *settings = profile.getSettings();
 
-	// The "QDarkStyleSheet" theme was renamed to "OldDark"
-	if (settings->value("theme").toString() == QLatin1String("QDarkStyleSheet")) {
-		settings->setValue("theme", "OldDark");
-	}
+	ThemeLoader::migrateSettings(settings);
 
 	// Default to the GUI unless USE_CLI is defined
 	bool defaultToGui = true;

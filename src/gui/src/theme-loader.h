@@ -15,6 +15,7 @@ class ThemeLoader : public QObject
 
 	public:
 		explicit ThemeLoader(QString path, QSettings *settings, QObject *parent = nullptr);
+		static void migrateSettings(QSettings *settings);
 		QStringList getAllThemes() const;
 		bool setTheme(const QString &name);
 
