@@ -80,6 +80,8 @@ Updating metadata does not change the dates of the file: they are set again acco
 
 When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled.
 
+If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
+
 Note that this does not run commands or write log files again.
 
 

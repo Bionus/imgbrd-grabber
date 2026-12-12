@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSharedPointer>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <utility>
 #include "commands/commands.h"
@@ -858,7 +859,7 @@ QString Image::convertFile(const QString &originalPath, QString &ext, const QStr
 	}
 
 	// Metadata
-	writeMetadata(path, ext);
+	writeMetadata(path, ext, QDateTime());
 
 	return path;
 }
@@ -954,12 +955,14 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 
 /**
  * Write the configured metadata (Windows properties and Exiftool) to the given file.
+ *
+ * @param downloadDate The date used for posts without a date, or an invalid date to use the date of the file.
  */
-void Image::writeMetadata(const QString &path, const QString &ext)
+void Image::writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate)
 {
 	// Posts without a date use the date of the file, which is the download date as updating metadata doesn't change it
 	QMap<QString, Token> tokens = this->tokens(m_profile);
-	Filename::addDateFallbacks(tokens, QFileInfo(path).lastModified());
+	Filename::addDateFallbacks(tokens, downloadDate.isValid() ? downloadDate : QFileInfo(path).lastModified());
 
 	#ifdef WIN_FILE_PROPS
 		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
@@ -1009,6 +1012,85 @@ void Image::writeMetadata(const QString &path, const QString &ext)
 }
 
 /**
+ * Check whether writing metadata can modify the file itself, and not only its sidecar file.
+ */
+bool Image::writesMetadataIntoFile(const QString &ext) const
+{
+	#ifdef WIN_FILE_PROPS
+		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
+		if ((exts.isEmpty() || exts.contains(ext)) && (m_settings->value("Save/MetadataPropsysClear", false).toBool() || !getMetadataPropsys(m_settings).isEmpty())) {
+			return true;
+		}
+	#endif
+
+	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	return (exiftoolExts.isEmpty() || exiftoolExts.contains(ext))
+		&& !getMetadataExiftool(m_settings).isEmpty()
+		&& m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("only");
+}
+
+/**
+ * Replace a file by another one. The source file is kept if it fails.
+ */
+static bool replaceFile(const QString &source, const QString &destination)
+{
+	if (QFile::exists(destination) && !QFile::remove(destination)) {
+		return false;
+	}
+	return QFile(source).rename(destination);
+}
+
+/**
+ * Write the metadata of an existing file to copies in the temporary directory, then move them back.
+ *
+ * @param path The path of the existing file.
+ * @param downloadDate The date used for posts without a date.
+ * @return Whether the metadata was written and moved back.
+ */
+bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate)
+{
+	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
+	if (!dir.isValid()) {
+		log(QStringLiteral("Could not create a temporary directory to update the metadata of `%1`: %2").arg(path, dir.errorString()), Logger::Error);
+		return false;
+	}
+
+	const QString ext = getExtension(path);
+	const bool sidecarNoExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
+	const QString workPath = dir.filePath(QFileInfo(path).fileName());
+	const QString sidecar = Exiftool::sidecarPath(path, sidecarNoExtension);
+	const QString workSidecar = Exiftool::sidecarPath(workPath, sidecarNoExtension);
+
+	// Only copy the file itself if its metadata can be written into it, as files can be large
+	const bool intoFile = writesMetadataIntoFile(ext);
+	if ((intoFile && !QFile::copy(path, workPath)) || (QFile::exists(sidecar) && !QFile::copy(sidecar, workSidecar))) {
+		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
+		return false;
+	}
+	const QFileInfo before(workPath);
+	const QDateTime beforeDate = before.lastModified();
+	const qint64 beforeSize = before.size();
+
+	writeMetadata(workPath, ext, downloadDate);
+
+	// Move back what was written, keeping the temporary directory on error so that nothing is lost
+	bool ok = true;
+	const QFileInfo after(workPath);
+	if (intoFile && (after.lastModified() != beforeDate || after.size() != beforeSize) && !replaceFile(workPath, path)) {
+		log(QStringLiteral("Could not move `%1` to `%2`").arg(workPath, path), Logger::Error);
+		ok = false;
+	}
+	if (QFile::exists(workSidecar) && !replaceFile(workSidecar, sidecar)) {
+		log(QStringLiteral("Could not move `%1` to `%2`").arg(workSidecar, sidecar), Logger::Error);
+		ok = false;
+	}
+	if (!ok) {
+		dir.setAutoRemove(false);
+	}
+	return ok;
+}
+
+/**
  * Get the path of the XMP sidecar file holding the metadata of the given file, when Exiftool only writes metadata to sidecar files.
  *
  * @param path The path of the file.
@@ -1047,9 +1129,10 @@ void Image::saveToMetadataDatabase()
  * Update the metadata of an already existing file without downloading it again.
  *
  * @param path The path of the existing file.
+ * @param useTemporaryDirectory Whether to write the metadata in the temporary directory, then move the files back.
  * @return Whether the file existed and its metadata was updated.
  */
-bool Image::updateMetadata(const QString &path)
+bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory)
 {
 	if (!QFile::exists(path)) {
 		return false;
@@ -1057,7 +1140,13 @@ bool Image::updateMetadata(const QString &path)
 
 	log(QStringLiteral("Updating metadata of `%1`").arg(path), Logger::Info);
 	const QDateTime previousDate = QFileInfo(path).lastModified();
-	writeMetadata(path, getExtension(path));
+	if (useTemporaryDirectory) {
+		if (!writeMetadataInTemporaryDirectory(path, previousDate)) {
+			return false;
+		}
+	} else {
+		writeMetadata(path, getExtension(path), previousDate);
+	}
 
 	// Save the latest data first, so that the original date can take it into account
 	saveToMetadataDatabase();

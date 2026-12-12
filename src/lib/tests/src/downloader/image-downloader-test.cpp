@@ -732,6 +732,54 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(QFile::remove(dest));
 		}
 
+		SECTION("Writes metadata in the temporary directory when one is set")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+
+			QDir workRoot("tests/resources/tmp-work");
+			REQUIRE(workRoot.removeRecursively());
+			REQUIRE(workRoot.mkpath("."));
+			settings->setValue("tempPathOverride", workRoot.absolutePath());
+
+			// Write a token that doesn't need details into a real PNG, both in the file and in its sidecar
+			settings->beginWriteArray("Save/MetadataExiftool");
+			settings->setArrayIndex(0);
+			settings->setValue("key", "XMP:Creator");
+			settings->setValue("value", "%id%");
+			settings->endArray();
+			settings->setValue("Save/MetadataExiftoolSidecar", "both");
+
+			auto img = createImage(profile, site);
+			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.png");
+			const QString sidecar = dest + ".xmp";
+			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+
+			// Exiftool writing next to the file ("<file>_exiftool_tmp") would fail, since a directory is in the way
+			const QString blocking = dest + "_exiftool_tmp";
+			REQUIRE(QDir(blocking).removeRecursively());
+			REQUIRE(QDir().mkdir(blocking));
+
+			ImageDownloader downloader(profile, img, "existing.png", "tests/resources/tmp", 1, false, false, nullptr, true, false);
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
+			settings->remove("tempPathOverride");
+			REQUIRE(QDir().rmdir(blocking));
+
+			for (const QString &file : { dest, sidecar }) {
+				QProcess process;
+				process.start("exiftool", { "-s3", "-XMP:Creator", file });
+				REQUIRE(process.waitForFinished());
+				REQUIRE(QString::fromUtf8(process.readAllStandardOutput()).trimmed() == QString("7331"));
+			}
+
+			// Nothing is left behind in the temporary directory
+			REQUIRE(workRoot.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+			REQUIRE(workRoot.removeRecursively());
+			REQUIRE(QFile::remove(dest));
+			REQUIRE(QFile::remove(sidecar));
+		}
+
 		SECTION("Posts without a date use the oldest date of the other sources")
 		{
 			settings->setValue("Save/fileDate", "original");

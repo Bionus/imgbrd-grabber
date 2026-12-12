@@ -329,7 +329,7 @@ void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
 			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
 		}
-		m_image->updateMetadata(path);
+		m_image->updateMetadata(path, useTemporaryDirectory());
 	}
 }
 
