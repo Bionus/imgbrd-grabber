@@ -891,6 +891,7 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(!subjects.contains("tag4"));
 			REQUIRE(subjects.contains("to heart 2"));
 			REQUIRE(subjects.count() == QSet<QString>(subjects.begin(), subjects.end()).count());
+			REQUIRE(!QFile::exists(sidecar + "_original")); // No backup of the previous sidecar file
 
 			QFile::remove(sidecar);
 		}
