@@ -750,34 +750,34 @@ QString &pathTokens(QString &filename, const QString &path)
 		.replace("%dir%", dir);
 }
 /**
+ * When processing a file outside of its destination, check for conflicts at the destination instead of next to the
+ * processed file.
+ */
+static bool destinationExists(const QString &destination, const QString &newExt)
+{
+	if (destination.isEmpty()) {
+		return false;
+	}
+	const QFileInfo info(destination);
+	return QFile::exists(info.dir().filePath(info.completeBaseName() + "." + newExt));
+}
+
+/**
  * Run the post-save operations that modify the file itself (extension fix, conversions, metadata).
  *
- * @param originalPath The file to process.
+ * @param path The file to process.
  * @param destination If the file is processed outside of its destination, the path it will be moved to, so that
- *                    conversions don't overwrite existing destination files when it is not allowed.
+ *                    processing doesn't overwrite existing destination files when it is not allowed.
  * @return The path of the processed file, which can differ from the original one.
  */
-QString Image::processFile(const QString &originalPath, const QString &destination)
+QString Image::processFile(const QString &path, const QString &destination)
 {
-	QString path = originalPath;
 	QString ext = extension();
+	return convertFile(fixExtension(path, ext, destination), ext, destination);
+}
 
-	// When processing outside of the destination, check for conflicts there instead of next to the processed file
-	const auto destinationExists = [&destination](const QString &newExt) {
-		if (destination.isEmpty()) {
-			return false;
-		}
-		const QFileInfo info(destination);
-		return QFile::exists(info.dir().filePath(info.completeBaseName() + "." + newExt));
-	};
-	const auto canWrite = [&](const QString &newExt, bool overwrite) {
-		if (!overwrite && destinationExists(newExt)) {
-			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
-			return false;
-		}
-		return true;
-	};
-
+QString Image::fixExtension(const QString &path, QString &ext, const QString &destination)
+{
 	// Guess extension from file header
 	if (m_settings->value("Save/headerDetection", true).toBool() && getExtension(path) == ext) {
 		const QString headerExt = getExtensionFromHeader(path);
@@ -785,14 +785,28 @@ QString Image::processFile(const QString &originalPath, const QString &destinati
 			log(QStringLiteral("Invalid file extension (%1 to %2) for `%3`").arg(ext, headerExt, path), Logger::Info);
 			const QFileInfo info(path);
 			const QString newPath = info.path() + QDir::separator() + info.completeBaseName() + "." + headerExt;
-			if (destinationExists(headerExt) || !QFile::rename(path, newPath)) {
+			if (destinationExists(destination, headerExt) || !QFile::rename(path, newPath)) {
 				log(QStringLiteral("Error renaming from `%1` to `%2`").arg(path, newPath), Logger::Error);
 			} else {
-				path = QDir::toNativeSeparators(newPath);
 				ext = headerExt;
+				return QDir::toNativeSeparators(newPath);
 			}
 		}
 	}
+
+	return path;
+}
+
+QString Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
+{
+	QString path = originalPath;
+	const auto canWrite = [&destination](const QString &newExt, bool overwrite) {
+		if (!overwrite && destinationExists(destination, newExt)) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
+			return false;
+		}
+		return true;
+	};
 
 	// FFmpeg
 	if (ext == QStringLiteral("webm")) {
@@ -889,7 +903,9 @@ QString Image::processFile(const QString &originalPath, const QString &destinati
 
 QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
 {
-	const QString path = process ? processFile(originalPath) : originalPath;
+	// When processing in place, file modifications are interleaved with the other steps in their historical order
+	QString path = originalPath;
+	QString ext = extension();
 
 	// Save info to a text file
 	if (!basic) {
@@ -937,6 +953,10 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		setFileCreationDate(path, createdAt());
 	}
 
+	if (process) {
+		path = fixExtension(path, ext);
+	}
+
 	// Commands
 	Commands &commands = m_profile->getCommands();
 	if (startCommands) {
@@ -951,6 +971,10 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 	}
 	if (startCommands) {
 		commands.after();
+	}
+
+	if (process) {
+		path = convertFile(path, ext);
 	}
 
 	if (addMd5) {

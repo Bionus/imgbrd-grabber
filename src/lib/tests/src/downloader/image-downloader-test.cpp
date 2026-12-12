@@ -387,6 +387,7 @@ TEST_CASE("ImageDownloader")
 
 		// Writing next to the destination ("<destination>.tmp") would fail, since a directory is in the way
 		QDir destDir("tests/resources/tmp");
+		REQUIRE(QDir(destDir.filePath("added.jpg.tmp")).removeRecursively());
 		REQUIRE(destDir.mkdir("added.jpg.tmp"));
 
 		auto img = createImage(profile, site);

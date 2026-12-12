@@ -130,6 +130,8 @@ class Image : public QObject, public Downloadable
 		void init();
 		QString md5forced() const;
 		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
+		QString fixExtension(const QString &path, QString &ext, const QString &destination = QString());
+		QString convertFile(const QString &path, QString &ext, const QString &destination = QString());
 
 	public slots:
 		void loadDetails(bool rateLimit = false);
