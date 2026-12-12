@@ -749,6 +749,7 @@ QString &pathTokens(QString &filename, const QString &path)
 		.replace("%dir:nobackslash%", QString(dir).replace("\\", "/"))
 		.replace("%dir%", dir);
 }
+
 /**
  * When processing a file outside of its destination, check for conflicts at the destination instead of next to the
  * processed file.
@@ -773,7 +774,8 @@ static bool destinationExists(const QString &destination, const QString &newExt)
 QString Image::processFile(const QString &path, const QString &destination)
 {
 	QString ext = extension();
-	return convertFile(fixExtension(path, ext, destination), ext, destination);
+	const QString fixedPath = fixExtension(path, ext, destination);
+	return convertFile(fixedPath, ext, destination);
 }
 
 QString Image::fixExtension(const QString &path, QString &ext, const QString &destination)
