@@ -378,6 +378,31 @@ TEST_CASE("ImageDownloader")
 		REQUIRE(QFile::remove(added));
 	}
 
+	SECTION("Process new files in the temporary directory when one is set")
+	{
+		QDir workRoot("tests/resources/tmp-work");
+		REQUIRE(workRoot.mkpath("."));
+		profile->getSettings()->setValue("tempPathOverride", workRoot.absolutePath());
+
+		auto img = createImage(profile, site);
+		const QString added = QDir::toNativeSeparators("tests/resources/tmp/added.jpg");
+		const QString existing = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
+		REQUIRE(QFile("tests/resources/image_1x1.png").copy(existing));
+
+		ImageDownloader downloader(profile, img, QStringList { added, existing }, 1, false, false, nullptr, false);
+		const QList<ImageSaveResult> expected {
+			{ added, Image::Size::Full, Image::SaveResult::Saved },
+			{ existing, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk },
+		};
+		assertDownload(profile, img, &downloader, expected, true);
+		profile->getSettings()->remove("tempPathOverride");
+
+		// Nothing is left behind, neither in the temporary directory nor at the destination
+		REQUIRE(workRoot.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+		REQUIRE(QDir("tests/resources/tmp").entryList(QDir::Files).isEmpty());
+		REQUIRE(workRoot.removeRecursively());
+	}
+
 	SECTION("Skip details")
 	{
 		auto img = createImage(profile, site);

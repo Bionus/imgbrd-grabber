@@ -768,7 +768,7 @@ QString Image::processFile(const QString &originalPath, const QString &destinati
 			return false;
 		}
 		const QFileInfo info(destination);
-		return QFile::exists(info.path() + QDir::separator() + info.completeBaseName() + "." + newExt);
+		return QFile::exists(info.dir().filePath(info.completeBaseName() + "." + newExt));
 	};
 	const auto canWrite = [&](const QString &newExt, bool overwrite) {
 		if (!overwrite && destinationExists(newExt)) {
