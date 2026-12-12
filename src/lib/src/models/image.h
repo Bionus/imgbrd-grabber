@@ -110,8 +110,10 @@ class Image : public QObject, public Downloadable
 		QStringList paths(const QString &filename, const QString &folder, int count) const;
 		QStringList paths(const Filename &filename, const QString &folder, int count) const override;
 		QMap<QString, Token> generateTokens(Profile *profile) const override;
-		SaveResult preSave(const QString &path, Size size) override;
+		SaveResult preSave(const QString &path, Size size, const QString &destination = QString()) override;
 		QString postSave(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count, bool basic = false) override;
+		QString processFile(const QString &path, const QString &destination = QString());
+		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
 		// Tokens
 		template <typename T>
@@ -127,7 +129,7 @@ class Image : public QObject, public Downloadable
 	protected:
 		void init();
 		QString md5forced() const;
-		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false);
+		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
 
 	public slots:
 		void loadDetails(bool rateLimit = false);

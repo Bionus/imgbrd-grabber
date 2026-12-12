@@ -664,7 +664,7 @@ int Image::value() const
 	return 1200 * 900;
 }
 
-Image::SaveResult Image::preSave(const QString &path, Size size)
+Image::SaveResult Image::preSave(const QString &path, Size size, const QString &destination)
 {
 	bool force = false;
 
@@ -674,9 +674,9 @@ Image::SaveResult Image::preSave(const QString &path, Size size)
 		return SaveResult::AlreadyExistsDisk;
 	}
 
-	// Check MD5 database
+	// Check MD5 database, using the final destination for "same directory" checks when saving in a temporary directory
 	const QPair<QString, QString> md5action = size != Size::Thumbnail
-		? m_profile->md5Action(md5(), path)
+		? m_profile->md5Action(md5(), destination.isEmpty() ? path : destination)
 		: QPair<QString, QString>("save", "");
 	const QString &whatToDo = md5action.first;
 	const QString &md5Duplicate = md5action.second;
@@ -749,57 +749,34 @@ QString &pathTokens(QString &filename, const QString &path)
 		.replace("%dir:nobackslash%", QString(dir).replace("\\", "/"))
 		.replace("%dir%", dir);
 }
-QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic)
+/**
+ * Run the post-save operations that modify the file itself (extension fix, conversions, metadata).
+ *
+ * @param originalPath The file to process.
+ * @param destination If the file is processed outside of its destination, the path it will be moved to, so that
+ *                    conversions don't overwrite existing destination files when it is not allowed.
+ * @return The path of the processed file, which can differ from the original one.
+ */
+QString Image::processFile(const QString &originalPath, const QString &destination)
 {
 	QString path = originalPath;
-
-	// Save info to a text file
-	if (!basic) {
-		auto logFiles = getExternalLogFiles(m_settings);
-		for (auto it = logFiles.constBegin(); it != logFiles.constEnd(); ++it) {
-			auto logFile = it.value();
-			const Filename textfileFormat = Filename(logFile["content"].toString());
-			QStringList cont = textfileFormat.path(*this, m_profile, "", count, Filename::Complex);
-			if (!cont.isEmpty()) {
-				const int locationType = logFile["locationType"].toInt();
-				QString contents = cont.first();
-
-				// File path
-				QString fileTagsPath;
-				if (locationType == 0) {
-					fileTagsPath = this->paths(logFile["filename"].toString(), logFile["path"].toString(), 0).first();
-				} else if (locationType == 1) {
-					fileTagsPath = logFile["uniquePath"].toString();
-				} else if (locationType == 2) {
-					fileTagsPath = path + logFile["suffix"].toString();
-				} else if (locationType == 3) {
-					fileTagsPath = setExtension(path, "") + logFile["suffixWithoutExtension"].toString();
-				}
-
-				// Replace some post-save tokens
-				pathTokens(fileTagsPath, path);
-				pathTokens(contents, path);
-
-				// Append to file if necessary
-				QFile fileTags(fileTagsPath);
-				const bool append = fileTags.exists();
-				if (fileTags.open(QFile::WriteOnly | QFile::Append | QFile::Text)) {
-					if (append) {
-						fileTags.write("\n");
-					}
-					fileTags.write(contents.toUtf8());
-					fileTags.close();
-				}
-			}
-		}
-	}
-
 	QString ext = extension();
 
-	// Keep original date
-	if (m_settings->value("Save/keepDate", true).toBool()) {
-		setFileCreationDate(path, createdAt());
-	}
+	// When processing outside of the destination, check for conflicts there instead of next to the processed file
+	const auto destinationExists = [&destination](const QString &newExt) {
+		if (destination.isEmpty()) {
+			return false;
+		}
+		const QFileInfo info(destination);
+		return QFile::exists(info.path() + QDir::separator() + info.completeBaseName() + "." + newExt);
+	};
+	const auto canWrite = [&](const QString &newExt, bool overwrite) {
+		if (!overwrite && destinationExists(newExt)) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
+			return false;
+		}
+		return true;
+	};
 
 	// Guess extension from file header
 	if (m_settings->value("Save/headerDetection", true).toBool() && getExtension(path) == ext) {
@@ -808,29 +785,13 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 			log(QStringLiteral("Invalid file extension (%1 to %2) for `%3`").arg(ext, headerExt, path), Logger::Info);
 			const QFileInfo info(path);
 			const QString newPath = info.path() + QDir::separator() + info.completeBaseName() + "." + headerExt;
-			if (!QFile::rename(path, newPath)) {
+			if (destinationExists(headerExt) || !QFile::rename(path, newPath)) {
 				log(QStringLiteral("Error renaming from `%1` to `%2`").arg(path, newPath), Logger::Error);
 			} else {
 				path = QDir::toNativeSeparators(newPath);
 				ext = headerExt;
 			}
 		}
-	}
-
-	// Commands
-	Commands &commands = m_profile->getCommands();
-	if (startCommands) {
-		commands.before();
-	}
-	for (const Tag &tag : qAsConst(m_tags)) {
-		commands.tag(*this, tag, false);
-	}
-	commands.image(*this, path);
-	for (const Tag &tag : qAsConst(m_tags)) {
-		commands.tag(*this, tag, true);
-	}
-	if (startCommands) {
-		commands.after();
 	}
 
 	// FFmpeg
@@ -841,25 +802,25 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		const int timeout = m_settings->value("Save/FFmpegConvertTimeout", 30000).toInt();
 
 		// We can only remux VP9 to MP4 as VP8 is not compatible with the MP4 container and needs conversion instead
-		if (remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")) {
-			path = FFmpeg::remux(path, "mp4", overwrite, true, timeout);
-			ext = getExtension(path);
-		} else if (convert) {
-			path = FFmpeg::convert(path, "mp4", overwrite, true, timeout);
+		const bool doRemux = remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9");
+		if ((doRemux || convert) && canWrite("mp4", overwrite)) {
+			path = doRemux
+				? FFmpeg::remux(path, "mp4", overwrite, true, timeout)
+				: FFmpeg::convert(path, "mp4", overwrite, true, timeout);
 			ext = getExtension(path);
 		}
 	}
 
 	// Image conversion
 	const QString targetImgExt = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/to").toString().toLower();
-	if (!targetImgExt.isEmpty()) {
+	const bool imgOverwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
+	if (!targetImgExt.isEmpty() && canWrite(targetImgExt, imgOverwrite)) {
 		const QString backend = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/backend", m_settings->value("Save/ImageConversionBackend", "ImageMagick")).toString();
-		const bool overwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
 		if (backend == QStringLiteral("ImageMagick")) {
-			path = ImageMagick::convert(path, targetImgExt, overwrite, true, timeout);
+			path = ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout);
 		} else if (backend == QStringLiteral("FFmpeg")) {
-			path = FFmpeg::convert(path, targetImgExt, overwrite, true, timeout);
+			path = FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout);
 		}
 		ext = getExtension(path);
 	}
@@ -870,8 +831,10 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		const bool deleteOriginal = m_settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
 		const bool overwrite = m_settings->value("Save/ConvertUgoiraOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
-		path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
-		ext = getExtension(path);
+		if (canWrite(targetUgoiraExt, overwrite)) {
+			path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
+			ext = getExtension(path);
+		}
 	}
 
 	// Metadata
@@ -919,6 +882,75 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
 			);
 		}
+	}
+
+	return path;
+}
+
+QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
+{
+	const QString path = process ? processFile(originalPath) : originalPath;
+
+	// Save info to a text file
+	if (!basic) {
+		auto logFiles = getExternalLogFiles(m_settings);
+		for (auto it = logFiles.constBegin(); it != logFiles.constEnd(); ++it) {
+			auto logFile = it.value();
+			const Filename textfileFormat = Filename(logFile["content"].toString());
+			QStringList cont = textfileFormat.path(*this, m_profile, "", count, Filename::Complex);
+			if (!cont.isEmpty()) {
+				const int locationType = logFile["locationType"].toInt();
+				QString contents = cont.first();
+
+				// File path
+				QString fileTagsPath;
+				if (locationType == 0) {
+					fileTagsPath = this->paths(logFile["filename"].toString(), logFile["path"].toString(), 0).first();
+				} else if (locationType == 1) {
+					fileTagsPath = logFile["uniquePath"].toString();
+				} else if (locationType == 2) {
+					fileTagsPath = path + logFile["suffix"].toString();
+				} else if (locationType == 3) {
+					fileTagsPath = setExtension(path, "") + logFile["suffixWithoutExtension"].toString();
+				}
+
+				// Replace some post-save tokens
+				pathTokens(fileTagsPath, path);
+				pathTokens(contents, path);
+
+				// Append to file if necessary
+				QFile fileTags(fileTagsPath);
+				const bool append = fileTags.exists();
+				if (fileTags.open(QFile::WriteOnly | QFile::Append | QFile::Text)) {
+					if (append) {
+						fileTags.write("\n");
+					}
+					fileTags.write(contents.toUtf8());
+					fileTags.close();
+				}
+			}
+		}
+	}
+
+	// Keep original date
+	if (m_settings->value("Save/keepDate", true).toBool()) {
+		setFileCreationDate(path, createdAt());
+	}
+
+	// Commands
+	Commands &commands = m_profile->getCommands();
+	if (startCommands) {
+		commands.before();
+	}
+	for (const Tag &tag : qAsConst(m_tags)) {
+		commands.tag(*this, tag, false);
+	}
+	commands.image(*this, path);
+	for (const Tag &tag : qAsConst(m_tags)) {
+		commands.tag(*this, tag, true);
+	}
+	if (startCommands) {
+		commands.after();
 	}
 
 	if (addMd5) {
@@ -1393,6 +1425,11 @@ QString Image::postSave(const QString &path, Size size, SaveResult res, bool add
 {
 	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
 	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, basic);
+}
+QString Image::postSaveProcessed(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count)
+{
+	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
+	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, false, false);
 }
 
 bool Image::isValid() const
