@@ -567,7 +567,7 @@ bool ImageDownloader::useTemporaryDirectory() const
 {
 	// Profile::tempPath() falls back to the system default when the directory does not exist
 	const QString override = m_profile->getSettings()->value("tempPathOverride").toString();
-	return m_postSave && !override.isEmpty() && QFile::exists(override);
+	return m_postSave && !override.isEmpty() && QFileInfo(override).isDir();
 }
 
 /**
@@ -653,7 +653,7 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 		#endif
 		const QString mainDest = destination(processedName);
 		if ((t > 0 || !renamed) && (QFile::exists(mainDest) || QFile::exists(mainDest + linkSuffix))) {
-			log(QStringLiteral("File already exists: `%1`").arg(mainDest + linkSuffix), Logger::Info);
+			log(QStringLiteral("File already exists: `%1`").arg(QFile::exists(mainDest) ? mainDest : mainDest + linkSuffix), Logger::Info);
 			result[index] = { mainDest, size, Image::SaveResult::AlreadyExistsDisk };
 			continue;
 		}
