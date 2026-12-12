@@ -86,6 +86,8 @@ bool Exiftool::setMetadata(const QString &file, const QMap<QString, QString> &me
 	}
 
 	// If we're here, that means we either only want to write sidecar files, always want both, or an error occurred and we only write sidecars on error
+	// Like for the file itself, don't keep a backup ("<sidecar>_original") when updating an existing sidecar file
+	commands.append("-overwrite_original");
 	return execute(sidecarPath(file, sidecarFileNoExtension), commands.join("\n"), msecs);
 }
 
