@@ -1,9 +1,11 @@
 #include "downloader/image-downloader.h"
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QSettings>
 #include <QSize>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -216,6 +218,7 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 	}
 
 	// Get the download path from the image if possible
+	bool needRandomTemporaryFile = false;
 	if (m_paths.isEmpty()) {
 		m_paths = m_image->paths(m_filename, m_path, m_count);
 
@@ -227,15 +230,24 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 		}
 
 		// Use a random temporary file if we need the MD5 or equivalent
-		if (m_filename.needTemporaryFile(m_image->tokens(m_profile))) {
-			const QString tmpDir = !m_path.isEmpty() ? m_path : m_profile->tempPath();
-			m_temporaryPath = tmpDir + QDir::separator() + QUuid::createUuid().toString().mid(1, 36) + ".tmp";
-		}
+		needRandomTemporaryFile = m_filename.needTemporaryFile(m_image->tokens(m_profile));
 	}
 
-	// Directly use the image path as temporary file  if possible
 	if (m_temporaryPath.isEmpty()) {
-		m_temporaryPath = m_paths.first() + ".tmp";
+		// When a temporary directory is set, new files are written there, and only moved to their destination once processed.
+		// Moving or linking an existing file (see Image::preSave) writes no new data and must stay on the same drive, so it stays next to the destination.
+		bool stage = useTemporaryDirectory();
+		if (stage && !m_force && m_size != Image::Size::Thumbnail) {
+			const QString md5action = m_profile->md5Action(m_image->md5(), m_paths.first()).first;
+			stage = md5action != "move" && md5action != "link" && md5action != "hardlink";
+		}
+
+		if (stage || needRandomTemporaryFile) {
+			const QString tmpDir = !m_path.isEmpty() && !stage ? m_path : m_profile->tempPath();
+			m_temporaryPath = tmpDir + QDir::separator() + QUuid::createUuid().toString().mid(1, 36) + ".tmp";
+		} else {
+			m_temporaryPath = m_paths.first() + ".tmp";
+		}
 	}
 
 	// Check if the image is blacklisted
@@ -268,9 +280,9 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 		}
 
 		// If we don't need any loading, we can return already
-		Image::SaveResult res = m_image->preSave(m_temporaryPath, m_size);
+		Image::SaveResult res = m_image->preSave(m_temporaryPath, m_size, m_paths.first());
 		if (res != Image::SaveResult::NotLoaded && (res != Image::SaveResult::AlreadyExistsDeletedMd5 || !m_forceExisting)) {
-			QList<ImageSaveResult> preResult {{ m_temporaryPath, m_size, res }}; // TODO(Bionus): this should use the MD5 path if possible
+			QList<ImageSaveResult> preResult {{ m_paths.first(), m_size, res }};
 
 			if (res == Image::SaveResult::Saved || res == Image::SaveResult::Copied || res == Image::SaveResult::Moved || res == Image::SaveResult::Shortcut || res == Image::SaveResult::Linked) {
 				preResult = afterTemporarySave(res);
@@ -466,6 +478,11 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		m_paths = m_image->paths(m_filename, m_path, m_count);
 	}
 
+	// New files are processed in the temporary directory, so that no temporary file is ever created at their destination
+	if (useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied)) {
+		return processAndMove(saveResult);
+	}
+
 	QString suffix;
 	#ifdef Q_OS_WIN
 		if (saveResult == Image::SaveResult::Shortcut) {
@@ -537,6 +554,143 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 	if (!moved) {
 		tmp.remove();
+	}
+
+	return result;
+}
+
+/**
+ * Whether new files should be downloaded and processed in the temporary directory before being moved to their
+ * destination. Only enabled when the user explicitly sets a temporary directory, to keep the default behaviour.
+ */
+bool ImageDownloader::useTemporaryDirectory() const
+{
+	// Profile::tempPath() falls back to the system default when the directory does not exist
+	const QString override = m_profile->getSettings()->value("tempPathOverride").toString();
+	return m_postSave && !override.isEmpty() && QFileInfo(override).isDir();
+}
+
+/**
+ * Process the temporary file (conversions, metadata, sidecar files...) in a work directory inside the temporary
+ * directory, then move the resulting files to each destination.
+ */
+QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveResult)
+{
+	const QString multipleFiles = m_profile->getSettings()->value("Save/multiple_files", "copy").toString();
+	const Image::Size size = currentSize();
+
+	// Don't overwrite already existing files
+	QList<ImageSaveResult> result;
+	QList<int> targets;
+	QStringList existingPaths;
+	for (int i = 0; i < m_paths.count(); ++i) {
+		const QString &path = m_paths[i];
+		if (QFile::exists(path)) {
+			log(QStringLiteral("File already exists: `%1`").arg(path), Logger::Info);
+			if (m_addMd5) {
+				existingPaths.append(path);
+			}
+			result.append({ path, size, Image::SaveResult::AlreadyExistsDisk });
+		} else {
+			result.append({ path, size, Image::SaveResult::Error });
+			targets.append(i);
+		}
+	}
+	if (!existingPaths.isEmpty()) {
+		registerExistingFiles(m_profile, m_image->md5(), existingPaths);
+	}
+	if (targets.isEmpty()) {
+		QFile::remove(m_temporaryPath);
+		return result;
+	}
+
+	// Give the file its final name in a work directory, since conversions and sidecar files depend on it
+	const QFileInfo firstTarget(m_paths[targets.first()]);
+	QTemporaryDir workDir(m_profile->tempPath() + QDir::separator() + "save-XXXXXX");
+	const QString workPath = QDir::toNativeSeparators(workDir.filePath(firstTarget.fileName()));
+	if (!workDir.isValid() || !QFile(m_temporaryPath).rename(workPath)) {
+		log(QStringLiteral("Error moving `%1` to the temporary work directory `%2`").arg(m_temporaryPath, workDir.path()), Logger::Error);
+		QFile::remove(m_temporaryPath);
+		return result;
+	}
+	const QString processedName = QFileInfo(m_image->processFile(workPath, firstTarget.filePath())).fileName();
+	const bool renamed = processedName != firstTarget.fileName();
+
+	// Every file produced by the processing (converted file, sidecar files...) shares the base name of the original file
+	const QString baseName = firstTarget.completeBaseName();
+	QStringList workFiles = QDir(workDir.path()).entryList(QDir::Files | QDir::Hidden);
+	workFiles.removeIf([](const QString &name) { return name.endsWith("_exiftool_tmp"); });
+
+	QString firstMainPath;
+	for (int t = 0; t < targets.count(); ++t) {
+		const int index = targets[t];
+		const QFileInfo target(m_paths[index]);
+		const bool last = t == targets.count() - 1;
+		const auto destination = [&](const QString &name) {
+			// An unchanged main file and its sidecars (e.g. "a.jpeg.xmp") keep this destination's own file name and extension
+			QString targetName = name;
+			if (!renamed && name.startsWith(processedName)) {
+				targetName = target.fileName() + name.mid(processedName.length());
+			} else if (name.startsWith(baseName)) {
+				targetName = target.completeBaseName() + name.mid(baseName.length());
+			}
+			return QDir::toNativeSeparators(QDir::cleanPath(target.dir().filePath(targetName)));
+		};
+
+		const QString dir = target.path();
+		if (!QDir(dir).exists() && !QDir().mkpath(dir)) {
+			log(QStringLiteral("Impossible to create the destination folder: %1.").arg(dir), Logger::Error);
+			continue;
+		}
+
+		// Only a processed file allowed to overwrite an existing one may replace the main file at the first destination
+		// Other destinations were not checked by the processing, and a file created there in the meantime must be kept
+		const bool link = !firstMainPath.isEmpty() && multipleFiles == "link";
+		#ifdef Q_OS_WIN
+			const QString linkSuffix = link ? ".lnk" : "";
+		#else
+			const QString linkSuffix;
+		#endif
+		const QString mainDest = destination(processedName);
+		if ((t > 0 || !renamed) && (QFile::exists(mainDest) || QFile::exists(mainDest + linkSuffix))) {
+			log(QStringLiteral("File already exists: `%1`").arg(QFile::exists(mainDest) ? mainDest : mainDest + linkSuffix), Logger::Info);
+			result[index] = { mainDest, size, Image::SaveResult::AlreadyExistsDisk };
+			continue;
+		}
+
+		QString mainPath;
+		for (const QString &name : qAsConst(workFiles)) {
+			const QString source = workDir.filePath(name);
+			const QString dest = destination(name);
+			const bool isMain = name == processedName;
+
+			// Remaining conflicts are processed files allowed to overwrite existing ones, or outdated sidecar files
+			if (QFile::exists(dest + (isMain ? linkSuffix : "")) && !QFile::remove(dest + (isMain ? linkSuffix : ""))) {
+				log(QStringLiteral("Could not overwrite existing file `%1`").arg(dest), Logger::Error);
+				continue;
+			}
+
+			bool ok;
+			if (isMain && link) {
+				ok = QFile::link(firstMainPath, dest + linkSuffix);
+			} else {
+				ok = last ? QFile(source).rename(dest) : QFile::copy(source, dest);
+			}
+			if (!ok) {
+				log(QStringLiteral("Error saving `%1` to `%2`").arg(source, dest), Logger::Error);
+			} else if (isMain) {
+				mainPath = dest;
+			}
+		}
+
+		if (mainPath.isEmpty()) {
+			continue;
+		}
+		if (firstMainPath.isEmpty()) {
+			firstMainPath = mainPath;
+		}
+
+		result[index] = { m_image->postSaveProcessed(mainPath, size, saveResult, m_addMd5, m_startCommands, m_count), size, saveResult };
 	}
 
 	return result;
