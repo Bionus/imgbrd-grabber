@@ -381,8 +381,13 @@ TEST_CASE("ImageDownloader")
 	SECTION("Process new files in the temporary directory when one is set")
 	{
 		QDir workRoot("tests/resources/tmp-work");
+		REQUIRE(workRoot.removeRecursively());
 		REQUIRE(workRoot.mkpath("."));
 		profile->getSettings()->setValue("tempPathOverride", workRoot.absolutePath());
+
+		// Writing next to the destination ("<destination>.tmp") would fail, since a directory is in the way
+		QDir destDir("tests/resources/tmp");
+		REQUIRE(destDir.mkdir("added.jpg.tmp"));
 
 		auto img = createImage(profile, site);
 		const QString added = QDir::toNativeSeparators("tests/resources/tmp/added.jpg");
@@ -396,10 +401,11 @@ TEST_CASE("ImageDownloader")
 		};
 		assertDownload(profile, img, &downloader, expected, true);
 		profile->getSettings()->remove("tempPathOverride");
+		REQUIRE(destDir.rmdir("added.jpg.tmp"));
 
 		// Nothing is left behind, neither in the temporary directory nor at the destination
 		REQUIRE(workRoot.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
-		REQUIRE(QDir("tests/resources/tmp").entryList(QDir::Files).isEmpty());
+		REQUIRE(destDir.entryList(QDir::Files).isEmpty());
 		REQUIRE(workRoot.removeRecursively());
 	}
 
