@@ -455,7 +455,10 @@ TEST_CASE("Image")
 			}
 			REQUIRE(img->token<QStringList>("merged_all").count("artist1") == 1);
 			REQUIRE(img->token<QStringList>("merged_all").contains("copyright1"));
-			REQUIRE(Filename("%merged_all:ignorenamespace=general artist,includenamespace,unsafe,separator=+%").path(*img, profile, "", 0, Filename::Complex).first().contains("copyright:copyright1"));
+			const QString filtered = Filename("%merged_all:ignorenamespace=general artist,includenamespace,unsafe,separator=+%").path(*img, profile, "", 0, Filename::Complex).first();
+			REQUIRE(filtered.contains("copyright:copyright1"));
+			REQUIRE(!filtered.contains("artist1"));
+			REQUIRE(!filtered.contains("tag1"));
 			REQUIRE(Filename("%merged_general:includenamespace,unsafe,separator=+%").path(*img, profile, "", 0, Filename::Complex) == QStringList("general:tag4+general:tag1+general:tag2+general:tag3"));
 			REQUIRE(img->token<QStringList>("merged_rating").count() == 2);
 			REQUIRE(img->token<QStringList>("merged_rating").first() == QString("questionable"));
@@ -464,6 +467,28 @@ TEST_CASE("Image")
 			REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
 			img = ImageFactory::build(site, details, profile);
 			REQUIRE(img->token<QStringList>("websites") == QStringList({ "gelbooru.com", "danbooru.donmai.us" }));
+		}
+
+		SECTION("Known tag types are kept if the current tags have none")
+		{
+			settings->setValue("Save/MetadataDatabase", true);
+			img->saveToMetadataDatabase();
+
+			for (const QString &key : details.keys()) {
+				if (key.startsWith("tags_")) {
+					details.remove(key);
+				}
+			}
+			details["tags"] = "artist1 tag1";
+			img = ImageFactory::build(site, details, profile);
+			REQUIRE(img->metadataDatabaseEntry().tags.isEmpty());
+			REQUIRE(img->token<QStringList>("merged_artist") == QStringList("artist1"));
+
+			img->saveToMetadataDatabase();
+			const QList<MetadataDatabaseEntry> entries = profile->metadataDatabase()->get(img->md5());
+			REQUIRE(entries.count() == 1);
+			REQUIRE(entries[0].tags.value("artist") == QStringList("artist1"));
+			REQUIRE(entries[0].allTags == QStringList({ "artist1", "tag1" }));
 		}
 
 		SECTION("Website names use the profile, or the URL for unknown websites")

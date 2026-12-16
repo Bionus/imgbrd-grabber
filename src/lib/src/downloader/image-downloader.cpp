@@ -29,8 +29,9 @@ static QString fileMd5(const QString &path)
 	QCryptographicHash hash(QCryptographicHash::Md5);
 
 	QFile f(path);
-	f.open(QFile::ReadOnly);
-	hash.addData(&f);
+	if (!f.open(QFile::ReadOnly) || !hash.addData(&f)) {
+		return QString();
+	}
 	f.close();
 
 	return hash.result().toHex();
@@ -109,7 +110,7 @@ void ImageDownloader::save()
 	const int filenameTagLevel = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const bool filenameNeedExactTags = filenameTagLevel == 2 || (filenameTagLevel == 1 && m_image->hasUnknownTag());
 	const QStringList paths = m_image->paths(m_filename, m_path, m_count);
-	const QString md5Path = !filenameNeedExactTags && !paths.isEmpty() ? paths.first() : QString();
+	const QString md5Path = !m_paths.isEmpty() ? m_paths.first() : (!filenameNeedExactTags && !paths.isEmpty() ? paths.first() : QString());
 
 	// Whether we will update the metadata of files that already exist, in which case we can't skip loading their details
 	const auto fileExists = [](const QString &path) { return QFile::exists(path); };
@@ -128,7 +129,7 @@ void ImageDownloader::save()
 	// We don't need to load the image details of files already in the MD5 list and that should be skipped
 	const QPair<QString, QString> md5Result = m_profile->md5Action(m_image->md5(), md5Path);
 	const QString &md5action = md5Result.first;
-	const bool updateDuplicate = md5action == "ignore" && !md5Result.second.isEmpty() && !metadataToUpdate({ md5Result.second }).isEmpty();
+	const bool updateDuplicate = md5action == "ignore" && QFile::exists(md5Result.second) && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
 	if (md5action == "ignore" && !m_force && !updateDuplicate) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
@@ -158,7 +159,8 @@ void ImageDownloader::save()
 	}
 
 	// If the details are only needed to update the metadata of existing files, failing to load them is not an error
-	m_detailsOnlyForUpdate = existingToUpdate && !blacklistNeedTags && !filenameNeedExactTags;
+	// MD5 duplicates are skipped no matter their filename or tags
+	m_detailsOnlyForUpdate = existingToUpdate && (updateDuplicate || (!blacklistNeedTags && !filenameNeedExactTags));
 
 	log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags), Logger::Info);
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
@@ -317,9 +319,10 @@ bool ImageDownloader::containsImage(const QString &path) const
  * when metadata is only written to sidecar files (as it then holds all of their metadata).
  *
  * @param paths The files to check.
+ * @param sidecarOnly Set to whether only missing sidecar files should be written, leaving the files themselves untouched.
  * @return The existing files to update.
  */
-QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
+QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *sidecarOnly) const
 {
 	if (m_force || !m_postSave || m_size == Image::Size::Thumbnail) {
 		return {};
@@ -336,6 +339,10 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
 	}
 
 	const bool updateAll = shouldUpdateMetadata(existing);
+	if (sidecarOnly != nullptr) {
+		*sidecarOnly = !updateAll;
+	}
+
 	QStringList ret;
 	for (const QString &path : existing) {
 		// Otherwise, only repair missing sidecar files
@@ -362,13 +369,11 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
  */
 void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 {
-	const QStringList toUpdate = metadataToUpdate(paths);
+	bool sidecarOnly = false;
+	const QStringList toUpdate = metadataToUpdate(paths, &sidecarOnly);
 	if (toUpdate.isEmpty()) {
 		return;
 	}
-
-	// When only repairing missing sidecar files, the files themselves are left untouched
-	const bool sidecarOnly = !shouldUpdateMetadata(toUpdate);
 
 	bool ok = true;
 	for (const QString &path : toUpdate) {
@@ -383,8 +388,11 @@ void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 	}
 
 	// Only consider this post as fetched once all its files are updated, to try again next time otherwise
+	// Missing sidecar files are always repaired, no matter if the post was already fetched or not
 	if (ok) {
 		m_image->saveToMetadataDatabase();
+	} else if (!sidecarOnly) {
+		m_metadataUpdateFailed = true;
 	}
 }
 
@@ -472,6 +480,12 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 				updateExistingMetadata(m_paths);
 			}
 			emit saved(m_image, makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk));
+			return;
+		}
+
+		// Never save a new file without the details it needs, if the file is not skipped after all
+		if (detailsFailed && m_profile->md5Action(m_image->md5(), m_paths.first()).first != "ignore") {
+			emit saved(m_image, makeResult({ "" }, Image::SaveResult::DetailsLoadError));
 			return;
 		}
 
@@ -677,7 +691,23 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		m_paths = m_image->paths(m_filename, m_path, m_count);
 	}
 
+	// If the MD5 was not provided by the website, it must be calculated before the temporary file is moved
+	m_image->md5();
+
 	// Some destinations can already exist, when there are several or when the MD5 was not known before downloading the file
+	// They are registered before updating their metadata, as writing it into a file changes its hash
+	if (m_addMd5) {
+		QStringList existingPaths;
+		for (const QString &path : qAsConst(m_paths)) {
+			if (QFile::exists(path)) {
+				existingPaths.append(path);
+			}
+		}
+		if (!existingPaths.isEmpty()) {
+			registerExistingFiles(m_profile, m_image->md5(), existingPaths);
+		}
+	}
+
 	// This must be done first, as saving the new files also marks this post as fetched
 	updateExistingMetadata(m_paths);
 
@@ -695,7 +725,6 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 	QFile tmp(m_temporaryPath + suffix);
 	bool moved = false;
-	QStringList existingPaths;
 
 	QList<ImageSaveResult> result;
 	for (const QString &file : qAsConst(m_paths)) {
@@ -704,9 +733,6 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		// Don't overwrite already existing files
 		if (QFile::exists(file) || (!suffix.isEmpty() && QFile::exists(path))) {
 			log(QStringLiteral("File already exists: `%1`").arg(file), Logger::Info);
-			if (suffix.isEmpty() && m_addMd5) {
-				existingPaths.append(file);
-			}
 			result.append({ path, size, Image::SaveResult::AlreadyExistsDisk });
 			continue;
 		}
@@ -747,12 +773,11 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 		if (m_postSave) {
 			path = m_image->postSave(path, size, saveResult, m_addMd5, m_startCommands, m_count);
+			if (!m_metadataUpdateFailed) {
+				m_image->saveToMetadataDatabase();
+			}
 		}
 		result.append({ path, size, saveResult });
-	}
-
-	if (!existingPaths.isEmpty()) {
-		registerExistingFiles(m_profile, m_image->md5(), existingPaths);
 	}
 
 	if (!moved) {
@@ -785,22 +810,15 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 	// Don't overwrite already existing files
 	QList<ImageSaveResult> result;
 	QList<int> targets;
-	QStringList existingPaths;
 	for (int i = 0; i < m_paths.count(); ++i) {
 		const QString &path = m_paths[i];
 		if (QFile::exists(path)) {
 			log(QStringLiteral("File already exists: `%1`").arg(path), Logger::Info);
-			if (m_addMd5) {
-				existingPaths.append(path);
-			}
 			result.append({ path, size, Image::SaveResult::AlreadyExistsDisk });
 		} else {
 			result.append({ path, size, Image::SaveResult::Error });
 			targets.append(i);
 		}
-	}
-	if (!existingPaths.isEmpty()) {
-		registerExistingFiles(m_profile, m_image->md5(), existingPaths);
 	}
 	if (targets.isEmpty()) {
 		QFile::remove(m_temporaryPath);
@@ -894,6 +912,9 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 		}
 
 		result[index] = { m_image->postSaveProcessed(mainPath, size, saveResult, m_addMd5, m_startCommands, m_count), size, saveResult };
+		if (!m_metadataUpdateFailed) {
+			m_image->saveToMetadataDatabase();
+		}
 	}
 
 	return result;
