@@ -76,9 +76,11 @@ Since tags mostly change shortly after a post is uploaded, you can also check "A
 | A new website | Updated once | Updated once |
 | A website it was already fetched from | Skipped | Updated if the post is younger than the given number of days |
 
-Updating metadata does not change the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
+Grabber only updates files that it knows contain this image: either because they are in its MD5 list for this image, or because their content has the same MD5. Another image that happens to have the same file name is never modified. For websites that don't provide the MD5 of their images, existing files can only be updated if your filename makes Grabber download the image first, for example with `%md5%`.
 
-When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled.
+Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
+
+When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. In that case, only the sidecar file is written.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 
@@ -87,7 +89,7 @@ Note that this does not run commands or write log files again.
 
 ## Metadata database
 
-If you check "Keep a database of the metadata of all the sources of each file", Grabber will store the tags of every file it saves or updates in a `metadata.sqlite` file in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per website.
+If you check "Keep a database of the metadata of all the sources of each file", Grabber will store the tags of every file it saves or updates in a `metadata.sqlite` file in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
 
 This allows using tokens that combine the information of all the websites a file was found on, which is mostly useful in metadata:
 
@@ -104,7 +106,7 @@ The `metadata` table contains the following columns: `md5`, `website`, `item` (t
 
 The "File date" setting (in the "Save" settings) decides which date is given to saved files:
 
-* **Source date**: the post date on the website the file is downloaded from.
+* **Source date**: the post date on the website the file is downloaded from, or its metadata last updated from.
 * **Original date**: the oldest post date of all the websites the file was found on. This requires the metadata database, otherwise it is the same as the source date.
 * **Download date**: the date of the file is not changed.
 

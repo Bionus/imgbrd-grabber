@@ -143,7 +143,7 @@ bool MetadataDatabase::load()
 	m_getQuery = QSqlQuery(m_database);
 	m_getQuery.prepare(QStringLiteral("SELECT * FROM metadata WHERE md5 = ? ORDER BY id"));
 	m_existsQuery = QSqlQuery(m_database);
-	m_existsQuery.prepare(QStringLiteral("SELECT 1 FROM metadata WHERE website = ? AND item = ? LIMIT 1"));
+	m_existsQuery.prepare(QStringLiteral("SELECT 1 FROM metadata WHERE website = ? AND item = ? AND (? = 0 OR md5 = ?) LIMIT 1"));
 	m_saveQuery = QSqlQuery(m_database);
 	m_saveQuery.prepare(QStringLiteral("INSERT INTO metadata (%1) VALUES (%2) ON CONFLICT(md5, website, item) DO UPDATE SET %3").arg(columns.join(", "), placeholders.join(", "), updates.join(", ")));
 	m_deleteQuery = QSqlQuery(m_database);
@@ -227,8 +227,9 @@ QList<MetadataDatabaseEntry> MetadataDatabase::get(const QString &md5)
 
 /**
  * Check whether the metadata of a given post was already stored.
+ * If its MD5 is known, it must match too, as the file of a post can be replaced.
  */
-bool MetadataDatabase::exists(const QString &website, const QString &id)
+bool MetadataDatabase::exists(const QString &website, const QString &id, const QString &md5)
 {
 	if (website.isEmpty() || id.isEmpty() || !load()) {
 		return false;
@@ -236,6 +237,8 @@ bool MetadataDatabase::exists(const QString &website, const QString &id)
 
 	m_existsQuery.bindValue(0, website);
 	m_existsQuery.bindValue(1, id);
+	m_existsQuery.bindValue(2, md5.isEmpty() ? 0 : 1);
+	m_existsQuery.bindValue(3, md5);
 	if (!m_existsQuery.exec()) {
 		log(QStringLiteral("Error checking metadata in the database: %1").arg(m_existsQuery.lastError().text()), Logger::Error);
 		return false;

@@ -658,6 +658,12 @@ TEST_CASE("ImageDownloader")
 		settings->setValue("value", "%copyright%");
 		settings->endArray();
 
+		// Only files known to contain the image are updated: the fake file has another MD5, so it must be registered
+		const auto createExisting = [&](const QString &path) {
+			REQUIRE(QFile("tests/resources/image_1x1.png").copy(path));
+			profile->addMd5("1bc29b36f623ba82aaf6724fd3b16718", path);
+		};
+
 		SECTION("Missing sidecar files are always repaired when only writing metadata to sidecar files")
 		{
 			// Even without the metadata database nor updating existing files
@@ -673,7 +679,7 @@ TEST_CASE("ImageDownloader")
 			QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
 			const QString sidecar = dest + ".xmp";
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 			if (sidecarExists) {
 				QFile file(sidecar);
 				REQUIRE(file.open(QFile::WriteOnly));
@@ -700,7 +706,7 @@ TEST_CASE("ImageDownloader")
 			auto img = createImage(profile, site);
 			QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
@@ -713,7 +719,7 @@ TEST_CASE("ImageDownloader")
 			auto img = createImage(profile, site);
 			QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
@@ -726,6 +732,26 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(entries[0].id == QString("7331"));
 			REQUIRE(entries[0].tags.value("copyright") == QStringList("to_heart_2"));
 			QFile::remove(dest + ".xmp");
+		}
+
+		SECTION("Another image with the same file name is never modified")
+		{
+			const QString mode = GENERATE(QString("only"), QString("on_error"));
+			CAPTURE(mode);
+			settings->setValue("Save/MetadataExiftoolSidecar", mode);
+
+			auto img = createImage(profile, site);
+			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
+			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest)); // Not registered, and not the same MD5
+			const QDateTime fileDate = QDateTime::currentDateTime().addDays(-30);
+			REQUIRE(setFileCreationDate(dest, fileDate));
+
+			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, true, false, nullptr, true, false);
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
+			REQUIRE(QFileInfo(dest).lastModified().toSecsSinceEpoch() == fileDate.toSecsSinceEpoch());
+			REQUIRE(!QFile::exists(dest + ".xmp"));
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty());
+			REQUIRE(QFile::remove(dest));
 		}
 
 		SECTION("File already exists elsewhere and MD5 duplicates are ignored")
@@ -757,7 +783,7 @@ TEST_CASE("ImageDownloader")
 				REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
 			}
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
@@ -783,7 +809,7 @@ TEST_CASE("ImageDownloader")
 			stored.rating = "marker"; // Already fetched, and to know if the entry was updated
 			REQUIRE(profile->metadataDatabase()->save(stored));
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 			REQUIRE(setFileCreationDate(dest, QDateTime::currentDateTime().addDays(recent ? -2 : -30)));
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
@@ -799,7 +825,7 @@ TEST_CASE("ImageDownloader")
 			const QDateTime createdAt = QDateTime::currentDateTime().addDays(-10);
 			auto img = createImage(profile, site, false, createdAt);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
@@ -822,7 +848,7 @@ TEST_CASE("ImageDownloader")
 			auto img = createImage(profile, site);
 			REQUIRE(!img->createdAt().isValid());
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.png");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 			const QDateTime fileDate = QDateTime::currentDateTime().addDays(-30);
 			REQUIRE(setFileCreationDate(dest, fileDate));
 
@@ -867,7 +893,7 @@ TEST_CASE("ImageDownloader")
 			auto img = createImage(profile, site);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.png");
 			const QString sidecar = dest + ".xmp";
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			// Exiftool writing next to the file ("<file>_exiftool_tmp") would fail, since a directory is in the way
 			const QString blocking = dest + "_exiftool_tmp";
@@ -911,7 +937,7 @@ TEST_CASE("ImageDownloader")
 				auto img = createImage(profile, site);
 				REQUIRE(!img->createdAt().isValid());
 				const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-				REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+				createExisting(dest);
 
 				ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 				assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
@@ -930,7 +956,7 @@ TEST_CASE("ImageDownloader")
 				stored.rating = "marker";
 				REQUIRE(profile->metadataDatabase()->save(stored));
 				const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-				REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+				createExisting(dest);
 
 				ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 				assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
@@ -972,7 +998,7 @@ TEST_CASE("ImageDownloader")
 			};
 			const auto update = [&]() {
 				auto img = createImage(profile, site);
-				REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+				createExisting(dest);
 				ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 				assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
 				return img;
@@ -1029,7 +1055,7 @@ TEST_CASE("ImageDownloader")
 				REQUIRE(profile->metadataDatabase()->save(stored));
 			}
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
-			REQUIRE(QFile("tests/resources/image_1x1.png").copy(dest));
+			createExisting(dest);
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);

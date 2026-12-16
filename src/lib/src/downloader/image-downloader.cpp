@@ -154,6 +154,9 @@ void ImageDownloader::save()
 		return;
 	}
 
+	// If the details are only needed to update the metadata of existing files, failing to load them is not an error
+	m_detailsOnlyForUpdate = !retryUgoira && existingToUpdate && !blacklistNeedTags && !filenameNeedExactTags;
+
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 	if (needDetails) {
 		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags), Logger::Info);
@@ -210,7 +213,7 @@ int ImageDownloader::metadataNeedExactTags(QSettings *settings) const
 
 	// Check Exiftool metadata
 	for (const auto &pair : getMetadataExiftool(settings)) {
-		need = qMax(need, Filename(pair.second).needExactTags(nullptr, settings));
+		need = qMax(need, Filename(pair.second).needExactTags(m_image->parentSite(), settings));
 		if (need == 2) {
 			return need;
 		}
@@ -219,7 +222,7 @@ int ImageDownloader::metadataNeedExactTags(QSettings *settings) const
 	#ifdef WIN_FILE_PROPS
 		// Check Windows Property System
 		for (const auto &pair : getMetadataPropsys(settings)) {
-			need = qMax(need, Filename(pair.second).needExactTags(nullptr, settings));
+			need = qMax(need, Filename(pair.second).needExactTags(m_image->parentSite(), settings));
 			if (need == 2) {
 				return need;
 			}
@@ -246,13 +249,13 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 		return false;
 	}
 	MetadataDatabase *database = m_profile->metadataDatabase();
-	if (database == nullptr) {
+	if (database == nullptr || !database->load()) {
 		return false;
 	}
 
 	// Posts not fetched yet from the current website are always updated once
 	// Posts without ID can't be stored in the database, so we consider them already fetched
-	if (m_image->id() > 0 && !database->exists(m_image->parentSite()->url(), QString::number(m_image->id()))) {
+	if (m_image->id() > 0 && !database->exists(m_image->parentSite()->url(), QString::number(m_image->id()), m_image->md5())) {
 		return true;
 	}
 
@@ -289,8 +292,27 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 }
 
 /**
- * Update the metadata of the given existing files, if enabled in the settings.
+ * Check that an existing file contains this image, since a filename collision does not mean that it does.
+ * Paths registered for its MD5 are trusted, as writing metadata into a file changes its hash.
+ * Without MD5 (some websites don't provide it, so it's only known after downloading the file), there is no way to know.
  */
+bool ImageDownloader::containsImage(const QString &path) const
+{
+	const QString md5 = m_image->md5();
+	if (md5.isEmpty()) {
+		return false;
+	}
+
+	const QString nativePath = QDir::toNativeSeparators(path);
+	for (const QString &registered : m_profile->md5Exists(md5)) {
+		if (QDir::toNativeSeparators(registered) == nativePath) {
+			return true;
+		}
+	}
+
+	return QString::compare(fileMd5(path), md5, Qt::CaseInsensitive) == 0;
+}
+
 /**
  * Get the existing files among the given ones whose metadata should be updated.
  * That's all of them if updating metadata is enabled for this image, otherwise only those whose sidecar file is missing,
@@ -311,17 +333,28 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
 			existing.append(path);
 		}
 	}
-	if (existing.isEmpty() || shouldUpdateMetadata(existing)) {
-		return existing;
+	if (existing.isEmpty()) {
+		return {};
 	}
 
-	// Repair missing sidecar files
+	const bool updateAll = shouldUpdateMetadata(existing);
 	QStringList ret;
 	for (const QString &path : existing) {
-		const QString sidecar = m_image->onlySidecarPath(path);
-		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
-			ret.append(path);
+		// Otherwise, only repair missing sidecar files
+		if (!updateAll) {
+			const QString sidecar = m_image->onlySidecarPath(path);
+			if (sidecar.isEmpty() || QFile::exists(sidecar)) {
+				continue;
+			}
 		}
+
+		// Never write the metadata of this image into another one
+		if (!containsImage(path)) {
+			log(QStringLiteral("Not updating the metadata of `%1`, as it may be another image").arg(path), Logger::Debug);
+			continue;
+		}
+
+		ret.append(path);
 	}
 	return ret;
 }
@@ -331,12 +364,29 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths) const
  */
 void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 {
-	for (const QString &path : metadataToUpdate(paths)) {
+	const QStringList toUpdate = metadataToUpdate(paths);
+	if (toUpdate.isEmpty()) {
+		return;
+	}
+
+	// When only repairing missing sidecar files, the files themselves are left untouched
+	const bool sidecarOnly = !shouldUpdateMetadata(toUpdate);
+
+	bool ok = true;
+	for (const QString &path : toUpdate) {
 		const QString sidecar = m_image->onlySidecarPath(path);
 		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
 			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
 		}
-		m_image->updateMetadata(path, useTemporaryDirectory());
+		if (!m_image->updateMetadata(path, useTemporaryDirectory(), sidecarOnly)) {
+			log(QStringLiteral("Could not update the metadata of `%1`").arg(path), Logger::Warning);
+			ok = false;
+		}
+	}
+
+	// Only consider this post as fetched once all its files are updated, to try again next time otherwise
+	if (ok) {
+		m_image->saveToMetadataDatabase();
 	}
 }
 
@@ -353,9 +403,13 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 	disconnect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 
 	// Detect error when loading an image's tags
-	if (result != Image::LoadTagsResult::Ok) {
+	const bool detailsFailed = result != Image::LoadTagsResult::Ok;
+	if (detailsFailed && !m_detailsOnlyForUpdate) {
 		emit saved(m_image, makeResult({ "" }, Image::SaveResult::DetailsLoadError));
 		return;
+	}
+	if (detailsFailed) {
+		log(QStringLiteral("Could not load the details needed to update the metadata of existing files"), Logger::Warning);
 	}
 
 	// Get the download path from the image if possible
@@ -416,7 +470,9 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 			if (m_addMd5) {
 				registerExistingFiles(m_profile, m_image->md5(), m_paths);
 			}
-			updateExistingMetadata(m_paths);
+			if (!detailsFailed) {
+				updateExistingMetadata(m_paths);
+			}
 			auto results = makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk);
 			processExistingFiles(results);
 			emit saved(m_image, results);
@@ -425,7 +481,7 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 
 		// If we don't need any loading, we can return already
 		Image::SaveResult res = m_image->preSave(m_temporaryPath, m_size, m_paths.first());
-		if (res == Image::SaveResult::AlreadyExistsMd5) {
+		if (res == Image::SaveResult::AlreadyExistsMd5 && !detailsFailed) {
 			updateExistingMetadata(m_profile->md5Exists(m_image->md5()));
 		}
 		if (res != Image::SaveResult::NotLoaded && (res != Image::SaveResult::AlreadyExistsDeletedMd5 || !m_forceExisting)) {
@@ -729,6 +785,10 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	if (!m_filename.format().isEmpty()) {
 		m_paths = m_image->paths(m_filename, m_path, m_count);
 	}
+
+	// Some destinations can already exist, when there are several or when the MD5 was not known before downloading the file
+	// This must be done first, as saving the new files also marks this post as fetched
+	updateExistingMetadata(m_paths);
 
 	// New files are processed in the temporary directory, so that no temporary file is ever created at their destination
 	if (useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied)) {
