@@ -34,10 +34,11 @@ class FFmpeg
 		 * @param extension The target extension (ex: "mp4").
 		 * @param overwrite Whether to overwrite the target file if it already exists.
 		 * @param deleteOriginal Whether to delete the original file on success.
-		 * @param msecs The duration to wait in milliseconds for the command to run.
+		 * @param msecs The timeout in milliseconds for each attempt.
+		 * @param convertOnFailure Try converting the original file if FFmpeg fails to copy the streams.
 		 * @return The destination file path on success, the original file path on error.
 		 */
-		static QString remux(const QString &file, const QString &extension, bool overwrite = true, bool deleteOriginal = true, int msecs = 30000);
+		static QString remux(const QString &file, const QString &extension, bool overwrite = true, bool deleteOriginal = true, int msecs = 30000, bool convertOnFailure = false);
 
 		/**
 		 * Convert a ugoira ZIP file to a different format.
@@ -61,8 +62,8 @@ class FFmpeg
 		static QString getVideoCodec(const QString &file, int msecs = 30000);
 
 	protected:
-		static bool executeConvert(const QString &file, const QString &destination, bool deleteOriginal, const QStringList &params, int msecs = 30000);
-		static bool execute(const QStringList &params, int msecs = 30000);
+		static bool executeConvert(const QString &file, const QString &destination, bool deleteOriginal, const QStringList &params, int msecs = 30000, bool canRetry = false);
+		static bool execute(const QStringList &params, int msecs, QString &standardError);
 		static QString probe(const QStringList &params, int msecs = 30000);
 };
 
