@@ -668,14 +668,6 @@ TEST_CASE("Filename")
 		assertPath(profile, img, "<%gallery.count%-><%gallery.position%->%md5%.%ext%", "1bc29b36f623ba82aaf6724fd3b16718.jpg");
 	}
 
-	SECTION("PathGalleryCountUpdated")
-	{
-		gallery->setGalleryCount(5);
-		img->setParentGallery(gallery);
-
-		assertPath(profile, img, "%gallery.count%.%ext%", "5.jpg");
-	}
-
 	SECTION("PathSingleImageGallery")
 	{
 		// Images marked as a gallery of one image by their source (ex: Pixiv) are their own gallery

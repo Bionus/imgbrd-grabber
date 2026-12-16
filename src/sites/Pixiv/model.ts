@@ -273,7 +273,11 @@ export const source: ISource = {
                 parse: (src: string): IParsedGallery => {
                     const data = JSON.parse(src)["illust"];
                     return {
-                        images: data["meta_pages"].map((page: any) => parseImage({ ...data, ...page }, true)),
+                        images: data["meta_pages"].map((page: any, index: number): IImage => {
+                            const img = parseImage({ ...data, ...page }, true);
+                            img.position = index + 1;
+                            return img;
+                        }),
                         tags: data["tags"],
                         imageCount: data["page_count"],
                         pageCount: 1, // All the pages of the work are returned at once
