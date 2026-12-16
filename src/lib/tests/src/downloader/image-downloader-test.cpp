@@ -739,6 +739,7 @@ TEST_CASE("ImageDownloader")
 			const QString mode = GENERATE(QString("only"), QString("on_error"));
 			CAPTURE(mode);
 			settings->setValue("Save/MetadataExiftoolSidecar", mode);
+			settings->setValue("Save/MetadataUpdateExisting", mode != "only"); // Only repair the missing sidecar file
 
 			auto img = createImage(profile, site);
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");

@@ -107,16 +107,22 @@ bool Exiftool::execute(const QString &file, const QString &command, int msecs)
 		return false;
 	}
 
-	const QString toWrite = (command.isEmpty() ? "" : command + "\n") + file + "\n-execute\n";
+	// Number the commands, to ignore the late answer of a previous one that timed out
+	const QString number = QString::number(++m_commandNumber);
+	const QString ready = "{ready" + number + "}";
+	const QString toWrite = (command.isEmpty() ? "" : command + "\n") + file + "\n-execute" + number + "\n";
 	m_process.write(toWrite.toUtf8());
 
 	m_process.setReadChannel(QProcess::StandardOutput);
 
+	// The output can be received in several parts
+	QByteArray data;
 	while (m_process.waitForReadyRead(msecs)) {
-		QString output = QString::fromLocal8Bit(m_process.readAllStandardOutput()).trimmed();
-		log(QString("[Exiftool] %1").arg(output), Logger::Debug);
-		if (output.endsWith("{ready}")) {
-			return !output.contains("due to errors");
+		data.append(m_process.readAllStandardOutput());
+		const QString output = QString::fromLocal8Bit(data).trimmed();
+		if (output.endsWith(ready)) {
+			log(QString("[Exiftool] %1").arg(output), Logger::Debug);
+			return !output.section("{ready", -2, -2).contains("due to errors");
 		}
 	}
 

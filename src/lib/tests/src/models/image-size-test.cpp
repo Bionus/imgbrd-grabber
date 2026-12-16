@@ -119,6 +119,10 @@ TEST_CASE("ImageSize")
 		ImageSize is;
 		REQUIRE(is.md5() == "");
 
+		// Files that can't be read don't have the MD5 of an empty file
+		is.setSavePath("tests/resources/not_found.png");
+		REQUIRE(is.md5() == "");
+
 		is.setSavePath("tests/resources/image_1x1.png");
 		REQUIRE(is.md5() == "956ddde86fb5ce85218b21e2f49e5c50");
 	}

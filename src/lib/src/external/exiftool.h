@@ -37,6 +37,7 @@ class Exiftool : public QObject
 
 	private:
 		QProcess m_process;
+		int m_commandNumber = 0;
 };
 
 #endif // EXIFTOOL_H

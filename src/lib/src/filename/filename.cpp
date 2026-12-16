@@ -102,9 +102,10 @@ void Filename::addDateFallbacks(QMap<QString, Token> &tokens, const QDateTime &d
 	static const QStringList keys { "date", "merged_date" };
 	for (const QString &key : keys) {
 		const Token original = tokens.value(key);
-		tokens.insert(key, Token([original, downloadDate]() {
+		const QDateTime fallback = key == QLatin1String("merged_date") ? downloadDate.toUTC() : downloadDate; // Merged dates are always in UTC
+		tokens.insert(key, Token([original, fallback]() {
 			const QVariant val = original.value();
-			return val.toDateTime().isValid() ? val : QVariant(downloadDate);
+			return val.toDateTime().isValid() ? val : QVariant(fallback);
 		}));
 	}
 }
