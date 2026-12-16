@@ -61,6 +61,7 @@ class MainWindow : public QMainWindow
 		void emptyDirsFix();
 		void md5FixOpen();
 		void renameExisting();
+		void repairMissingSidecars();
 		void utilTagLoader();
 		void utilMd5DatabaseConverter();
 		void changeEvent(QEvent *event) override;

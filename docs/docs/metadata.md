@@ -63,6 +63,15 @@ By default, Grabber will use your filename to generate the sidecar file, appendi
 
 
 
+## Repair missing sidecars
+
+Choose **Tools > Repair missing sidecars** to check a folder and its subfolders without running another search. Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
+
+Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Values that were never stored, such as gallery positions, may be unavailable.
+
+The tool leaves the media and existing sidecars alone. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
+
+
 ## Updating metadata of existing files
 
 By default, files that already exist are skipped. If you enabled the [metadata database](#metadata-database), you can check "Update the metadata of existing files": Grabber will then load the details of the post and write its metadata again (Windows properties, Exiftool and XMP sidecar files), without downloading the file again. This applies both to files that exist at the destination and to files found elsewhere when [duplicate files](duplicate-files.md) are set to "Don't save".

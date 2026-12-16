@@ -136,7 +136,7 @@ int Md5DatabaseText::count() const
 	return m_md5s.count();
 }
 
-const QMultiHash<QString, QString> &Md5DatabaseText::getAll() const
+QMultiHash<QString, QString> Md5DatabaseText::getAll() const
 {
 	return m_md5s;
 }
