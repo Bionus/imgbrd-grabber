@@ -842,7 +842,7 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 
 		// We can only remux VP9 to MP4 as VP8 is not compatible with the MP4 container and needs conversion instead
 		if (remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")) {
-			path = FFmpeg::remux(path, "mp4", overwrite, true, timeout);
+			path = FFmpeg::remux(path, "mp4", overwrite, true, timeout, convert);
 			ext = getExtension(path);
 		} else if (convert) {
 			path = FFmpeg::convert(path, "mp4", overwrite, true, timeout);
