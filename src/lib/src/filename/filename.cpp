@@ -92,7 +92,6 @@ QList<Token> Filename::getReplace(const QString &tokenName, const Token &token, 
 
 /**
  * Make the date tokens fall back to the download date for posts without a date, so that they are always defined.
- * An invalid date can be passed to leave them empty instead.
  * Tokens that already have a valid date (including a previous fallback) are kept as is.
  *
  * @param tokens The tokens to update.
@@ -180,8 +179,7 @@ QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QStrin
 	}
 
 	// Posts without a date use the download date (after the conditions, as filters such as "age:" need the actual post date)
-	// It is left empty in file paths, as they must not change each time or existing files would not be found
-	addDateFallbacks(tokens, flags.testFlag(PathFlag::Fix) ? QDateTime() : QDateTime::currentDateTime());
+	addDateFallbacks(tokens, QDateTime::currentDateTime());
 
 	QStringList fns;
 
