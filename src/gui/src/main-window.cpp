@@ -2,10 +2,10 @@
 #include <QCloseEvent>
 #include <QCompleter>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFileDialog>
 #include <QFutureWatcher>
 #include <QMessageBox>
 #include <QMimeData>
@@ -26,6 +26,7 @@
 #include <QInputDialog>
 #include <qmath.h>
 #include <ui_main-window.h>
+#include <ui_repair-sidecars.h>
 #include "about-window.h"
 #include "analytics.h"
 #include "docks/favorites-dock.h"
@@ -888,20 +889,28 @@ void MainWindow::renameExisting()
 }
 void MainWindow::repairMissingSidecars()
 {
-	const QString title = tr("Repair missing sidecars");
+	QDialog dialog(this);
+	Ui::RepairSidecars form;
+	form.setupUi(&dialog);
+	const QString title = dialog.windowTitle();
 	if (!m_settings->value("Save/MetadataDatabase", false).toBool()
 		|| m_settings->value("Save/MetadataExiftoolSidecar").toString() != "only" || getMetadataExiftool(m_settings).isEmpty()) {
 		QMessageBox::information(this, title, tr("In Options > Save > Metadata, enable the metadata database, set Sidecar files to Only sidecar and add at least one Exiftool property."));
 		return;
 	}
+	form.buttonStart->setEnabled(false);
+	connect(form.lineFolder, &QLineEdit::textChanged, form.buttonStart, [button = form.buttonStart](const QString &text) {
+		button->setEnabled(!text.trimmed().isEmpty());
+	});
+	form.lineFolder->setText(QDir::toNativeSeparators(m_settings->value("Save/path").toString()));
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+	const QString folder = QDir::fromNativeSeparators(form.lineFolder->text().trimmed());
+
 	MetadataDatabase *database = m_profile->metadataDatabase();
 	if (!database || database->count() <= 0 || !m_profile->md5Database() || m_profile->md5Database()->count() <= 0) {
 		QMessageBox::information(this, title, tr("Repair requires saved metadata and file paths in the MD5 list."));
-		return;
-	}
-
-	const QString folder = QFileDialog::getExistingDirectory(this, tr("Check this folder and its subfolders for missing sidecars"), m_settings->value("Save/path").toString());
-	if (folder.isEmpty()) {
 		return;
 	}
 
@@ -914,10 +923,10 @@ void MainWindow::repairMissingSidecars()
 	scan.setWindowTitle(title);
 	scan.setAutoClose(false);
 	scan.setAutoReset(false);
-	QFutureWatcher<MissingSidecar> watcher;
-	connect(&watcher, &QFutureWatcher<MissingSidecar>::progressRangeChanged, &scan, &QProgressDialog::setRange);
-	connect(&watcher, &QFutureWatcher<MissingSidecar>::progressValueChanged, &scan, &QProgressDialog::setValue);
-	connect(&watcher, &QFutureWatcher<MissingSidecar>::finished, &scan, &QDialog::accept);
+	QFutureWatcher<QList<MissingSidecar>> watcher;
+	connect(&watcher, &QFutureWatcherBase::progressRangeChanged, &scan, &QProgressDialog::setRange);
+	connect(&watcher, &QFutureWatcherBase::progressValueChanged, &scan, &QProgressDialog::setValue);
+	connect(&watcher, &QFutureWatcherBase::finished, &scan, &QDialog::accept);
 	const auto extensions = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 	const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
 	watcher.setFuture(QtConcurrent::run(findMissingSidecars, files, folder, extensions, omitExtension));
@@ -926,7 +935,11 @@ void MainWindow::repairMissingSidecars()
 		return;
 	}
 
-	const auto missing = watcher.future().results();
+	if (watcher.future().resultCount() == 0) {
+		QMessageBox::warning(this, title, tr("Could not access the folder \"%1\".").arg(QDir::toNativeSeparators(folder)));
+		return;
+	}
+	const auto missing = watcher.result();
 	if (missing.isEmpty()) {
 		QMessageBox::information(this, title, tr("No missing sidecars found for files in the MD5 list."));
 		return;

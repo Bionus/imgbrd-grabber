@@ -1,6 +1,7 @@
 #ifndef SIDECAR_REPAIR_H
 #define SIDECAR_REPAIR_H
 
+#include <QList>
 #include <QMultiHash>
 #include <QPromise>
 #include <QStringList>
@@ -22,6 +23,7 @@ struct MissingSidecar
 	Result repair(Profile *profile) const;
 };
 
-void findMissingSidecars(QPromise<MissingSidecar> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension);
+// A successful scan returns one list, possibly empty. An inaccessible folder produces no result.
+void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension);
 
 #endif // SIDECAR_REPAIR_H

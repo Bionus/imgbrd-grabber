@@ -37,11 +37,12 @@ TEST_CASE("Repair missing sidecars")
 	const bool omitExtension = GENERATE(true, false);
 	const QString sidecar = Exiftool::sidecarPath(path, omitExtension);
 	const auto scan = [&]() {
-		QPromise<MissingSidecar> promise;
+		QPromise<QList<MissingSidecar>> promise;
 		promise.start();
 		findMissingSidecars(promise, profile->md5Database()->getAll(), dir.filePath("images"), { "mp4" }, omitExtension);
 		promise.finish();
-		return promise.future().results();
+		REQUIRE(promise.future().resultCount() == 1);
+		return promise.future().result();
 	};
 	const auto missing = scan();
 	REQUIRE(missing.size() == 1);
@@ -85,4 +86,21 @@ TEST_CASE("Repair missing sidecars")
 	QFile media(path);
 	REQUIRE(media.open(QFile::ReadOnly));
 	REQUIRE(media.readAll() == "m");
+}
+
+TEST_CASE("Sidecar scans distinguish a missing folder from an empty folder")
+{
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	const bool exists = GENERATE(true, false);
+	QPromise<QList<MissingSidecar>> promise;
+	promise.start();
+	findMissingSidecars(promise, {}, exists ? dir.path() : dir.filePath("missing"), {}, false);
+	promise.finish();
+	if (exists) {
+		REQUIRE(promise.future().resultCount() == 1);
+		REQUIRE(promise.future().result().isEmpty());
+	} else {
+		REQUIRE(promise.future().resultCount() == 0);
+	}
 }
