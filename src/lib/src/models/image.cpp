@@ -51,6 +51,7 @@ Image::Image(const Image &other)
 	m_parent = other.m_parent;
 	m_parentUrl = other.m_parentUrl;
 	m_isGallery = other.m_isGallery;
+	m_parentGallery = other.m_parentGallery;
 
 	m_id = other.m_id;
 
@@ -1404,6 +1405,9 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 		tokens.insert("gallery", Token([this, profile]() {
 			QMap<QString, Token> galleryTokens = this->tokens(profile);
 			galleryTokens.remove("gallery");
+			// The "grabber" token evaluates the default filename with the tokens of the image, including this one
+			// Keeping it here would cause an infinite loop with JavaScript filenames, which evaluate every token
+			galleryTokens.remove("grabber");
 			galleryTokens.insert("count", Token(1));
 			galleryTokens.insert("position", Token(1));
 			return QVariant::fromValue(galleryTokens);

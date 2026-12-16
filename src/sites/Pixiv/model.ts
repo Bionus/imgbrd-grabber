@@ -127,7 +127,7 @@ function parseImage(image: any, fromGallery: boolean): IImage {
         }
 
         // Single-page works are galleries of one image, without needing to load them as galleries
-        if (img.type !== "gallery") {
+        if (img.type !== "gallery" && !(image["page_count"] > 1)) {
             img.gallery_count = 1;
         }
     }
