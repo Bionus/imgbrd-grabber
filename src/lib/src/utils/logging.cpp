@@ -40,6 +40,36 @@ void logSystemInformation(Profile *profile)
 	}
 }
 
+QString redactCredentials(QString message)
+{
+	// A message can contain several URLs, including redirects and Qt network errors.
+	static const QRegularExpression userInfo(R"((://)[^/?#`"\r\n@]+@)");
+	static const QRegularExpression headers(
+		R"((\b(?:Authorization|Cookie|Set-Cookie|(?:X-)?Api[ _-]?Key|Password|Token)\h*:\h*)[^\r\n]+)",
+		QRegularExpression::CaseInsensitiveOption);
+	// URL logins use different field names across sources. Qt can display decoded
+	// spaces in values, so a space alone doesn't end a query parameter.
+	static const QRegularExpression credentials(R"(
+		(
+			(?:\b|%3f|%26)
+			(?:
+				api[ _-]?(?:key|secret) | appkey | key | login | user(?:[_-]?id|name)? | email |
+				pass(?:word)?(?:[_-]?hash)? | user(?:\[|%5b)(?:name|password)(?:\]|%5d) |
+				(?:(?:access|refresh|id|oauth)[_-]?)?token | auth(?:orization)? |
+				client[_-]?(?:id|secret) | consumer[_-]?(?:key|secret) | oauth_token_secret |
+				oauth_signature | signature | sig | session[_-]?id | cookie | code | state
+			)
+			\h* (?:=|%3d|["']\h*:) \h*
+		)
+		(?:"(?:\\.|[^"\\])*" | '(?:''|[^'])*' | [^&`"#\r\n]+)
+	)", QRegularExpression::CaseInsensitiveOption | QRegularExpression::ExtendedPatternSyntaxOption);
+
+	message.replace(userInfo, R"(\1***@)");
+	message.replace(headers, R"(\1***)");
+	message.replace(credentials, R"(\1***)");
+	return message;
+}
+
 QString logToHtml(const QString &msg)
 {
 	// Find meta stop characters
