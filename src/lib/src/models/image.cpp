@@ -957,16 +957,21 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
  * Write the configured metadata (Windows properties and Exiftool) to the given file.
  *
  * @param downloadDate The date used for posts without a date, or an invalid date to use the date of the file.
+ * @param sidecarOnly Whether to skip the metadata that can only be written into the file itself (Windows properties).
+ * @return Whether the metadata was written. A missing Exiftool is not an error, as it would otherwise be tried again forever.
  */
-void Image::writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate)
+bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly)
 {
+	// The known sources may have changed since the tokens were generated
+	refreshTokens();
+
 	// Posts without a date use the date of the file, which is the download date as updating metadata doesn't change it
 	QMap<QString, Token> tokens = this->tokens(m_profile);
 	Filename::addDateFallbacks(tokens, downloadDate.isValid() ? downloadDate : QFileInfo(path).lastModified());
 
 	#ifdef WIN_FILE_PROPS
 		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
-		if (exts.isEmpty() || exts.contains(ext)) {
+		if (!sidecarOnly && (exts.isEmpty() || exts.contains(ext))) {
 			const auto metadataPropsys = getMetadataPropsys(m_settings);
 			if (m_settings->value("Save/MetadataPropsysClear", false).toBool()) {
 				clearAllWindowsProperties(path);
@@ -978,7 +983,11 @@ void Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				}
 			}
 		}
+	#else
+		Q_UNUSED(sidecarOnly)
 	#endif
+
+	bool ok = true;
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext)) {
 		QMap<QString, QString> metadata;
@@ -998,8 +1007,7 @@ void Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				{"only", Exiftool::SidecarFile::Only},
 			};
 			Exiftool &exiftool = m_profile->getExiftool();
-			exiftool.start();
-			exiftool.setMetadata(
+			ok = !exiftool.start() || exiftool.setMetadata(
 				path,
 				metadata,
 				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
@@ -1009,6 +1017,8 @@ void Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 			);
 		}
 	}
+
+	return ok;
 }
 
 /**
@@ -1034,6 +1044,10 @@ bool Image::writesMetadataIntoFile(const QString &ext) const
  */
 static bool replaceFile(const QString &source, const QString &destination)
 {
+	// Never remove the destination if there is nothing to replace it with
+	if (!QFile::exists(source)) {
+		return false;
+	}
 	if (QFile::exists(destination) && !QFile::remove(destination)) {
 		return false;
 	}
@@ -1045,9 +1059,10 @@ static bool replaceFile(const QString &source, const QString &destination)
  *
  * @param path The path of the existing file.
  * @param downloadDate The date used for posts without a date.
+ * @param sidecarOnly Whether to only write the sidecar file.
  * @return Whether the metadata was written and moved back.
  */
-bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate)
+bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly)
 {
 	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
 	if (!dir.isValid()) {
@@ -1062,32 +1077,38 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	const QString workSidecar = Exiftool::sidecarPath(workPath, sidecarNoExtension);
 
 	// Only copy the file itself if its metadata can be written into it, as files can be large
-	const bool intoFile = writesMetadataIntoFile(ext);
+	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
 	if ((intoFile && !QFile::copy(path, workPath)) || (QFile::exists(sidecar) && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
-	const QFileInfo before(workPath);
-	const QDateTime beforeDate = before.lastModified();
-	const qint64 beforeSize = before.size();
+	const auto fileState = [](const QString &file) {
+		const QFileInfo info(file);
+		return qMakePair(info.lastModified(), info.size());
+	};
+	const auto fileBefore = fileState(workPath);
+	const auto sidecarBefore = fileState(workSidecar);
 
-	writeMetadata(workPath, ext, downloadDate);
+	const bool written = writeMetadata(workPath, ext, downloadDate, sidecarOnly);
 
-	// Move back what was written, keeping the temporary directory on error so that nothing is lost
-	bool ok = true;
-	const QFileInfo after(workPath);
-	if (intoFile && (after.lastModified() != beforeDate || after.size() != beforeSize) && !replaceFile(workPath, path)) {
-		log(QStringLiteral("Could not move `%1` to `%2`").arg(workPath, path), Logger::Error);
-		ok = false;
+	// Only move back what was modified, keeping the temporary directory on error so that nothing is lost
+	bool moved = true;
+	const auto moveBack = [&](const QString &source, const QString &destination) {
+		if (!replaceFile(source, destination)) {
+			log(QStringLiteral("Could not move `%1` to `%2`").arg(source, destination), Logger::Error);
+			moved = false;
+		}
+	};
+	if (intoFile && fileState(workPath) != fileBefore) {
+		moveBack(workPath, path);
 	}
-	if (QFile::exists(workSidecar) && !replaceFile(workSidecar, sidecar)) {
-		log(QStringLiteral("Could not move `%1` to `%2`").arg(workSidecar, sidecar), Logger::Error);
-		ok = false;
+	if (fileState(workSidecar) != sidecarBefore) {
+		moveBack(workSidecar, sidecar);
 	}
-	if (!ok) {
+	if (!moved) {
 		dir.setAutoRemove(false);
 	}
-	return ok;
+	return written && moved;
 }
 
 /**
@@ -1130,9 +1151,10 @@ void Image::saveToMetadataDatabase()
  *
  * @param path The path of the existing file.
  * @param useTemporaryDirectory Whether to write the metadata in the temporary directory, then move the files back.
+ * @param sidecarOnly Whether to only write the sidecar file, leaving the file itself untouched.
  * @return Whether the file existed and its metadata was updated.
  */
-bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory)
+bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool sidecarOnly)
 {
 	if (!QFile::exists(path)) {
 		return false;
@@ -1140,18 +1162,14 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory)
 
 	log(QStringLiteral("Updating metadata of `%1`").arg(path), Logger::Info);
 	const QDateTime previousDate = QFileInfo(path).lastModified();
-	if (useTemporaryDirectory) {
-		if (!writeMetadataInTemporaryDirectory(path, previousDate)) {
-			return false;
-		}
-	} else {
-		writeMetadata(path, getExtension(path), previousDate);
+	const bool ok = useTemporaryDirectory
+		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly)
+		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
+	if (sidecarOnly || !QFile::exists(path)) {
+		return ok;
 	}
 
-	// Save the latest data first, so that the original date can take it into account
-	saveToMetadataDatabase();
-
-	// Writing metadata into the file resets its dates, but updating metadata should not change them
+	// Writing metadata into the file resets its dates, even if something failed afterwards, but updating metadata should not change them
 	// The original date can still change if an older source was found since the last update
 	const QDateTime date = fileDate(m_profile);
 	if (date.isValid()) {
@@ -1160,7 +1178,7 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory)
 		setFileCreationDate(path, previousDate);
 	}
 
-	return true;
+	return ok;
 }
 
 /**
@@ -1253,7 +1271,12 @@ QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
 			const QList<MetadataDatabaseEntry> entries = database->get(current.md5);
 			for (const MetadataDatabaseEntry &entry : entries) {
 				if (entry.website == current.website && entry.id == current.id) {
-					ret.append(current);
+					// Don't lose a known date if it is missing from the current data
+					MetadataDatabaseEntry updated = current;
+					if (!updated.date.isValid()) {
+						updated.date = entry.date;
+					}
+					ret.append(updated);
 					currentFound = true;
 				} else {
 					ret.append(entry);
@@ -1724,7 +1747,9 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 	tokens.insert("websites", Token([getKnownSources]() {
 		QStringList ret;
 		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
-			ret.append(entry.website);
+			if (!ret.contains(entry.website)) {
+				ret.append(entry.website);
+			}
 		}
 		return QVariant(ret);
 	}));
@@ -1741,7 +1766,10 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 		QStringList ret;
 		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
 			const Site *site = sites.value(entry.website);
-			ret.append(site != nullptr ? site->name() : entry.website);
+			const QString name = site != nullptr ? site->name() : entry.website;
+			if (!ret.contains(name)) {
+				ret.append(name);
+			}
 		}
 		return QVariant(ret);
 	}));
@@ -1793,6 +1821,24 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 		return QVariant(ret);
 	};
 	tokens.insert("merged_all", Token([mergedTags]() { return mergedTags(QString()); }));
+	tokens.insert("merged_all_namespaces", Token([getKnownSources, mergedTags]() {
+		QMap<QString, QString> types;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			for (auto it = entry.tags.constBegin(); it != entry.tags.constEnd(); ++it) {
+				for (const QString &name : it.value()) {
+					const QString key = name.toLower();
+					if (!types.contains(key)) {
+						types.insert(key, it.key());
+					}
+				}
+			}
+		}
+		QStringList ret;
+		for (const QString &name : mergedTags(QString()).toStringList()) {
+			ret.append(types.value(name.toLower(), QStringLiteral("unknown")));
+		}
+		return QVariant(ret);
+	}));
 	for (const QString &type : MetadataDatabase::TagTypes) {
 		const Token base = tokens.value(type);
 		tokens.insert("merged_" + type, Token([mergedTags, type]() { return mergedTags(type); }, base.whatToDoDefault(), base.emptyDefault(), base.multipleDefault()));

@@ -40,6 +40,7 @@ class ImageDownloader : public QObject
 		QList<ImageSaveResult> makeResult(const QStringList &paths, Image::SaveResult result) const;
 		QList<ImageSaveResult> afterTemporarySave(Image::SaveResult saveResult);
 		bool shouldUpdateMetadata(const QStringList &paths = {}) const;
+		bool containsImage(const QString &path) const;
 		QStringList metadataToUpdate(const QStringList &paths) const;
 		void updateExistingMetadata(const QStringList &paths);
 		QList<ImageSaveResult> processAndMove(Image::SaveResult saveResult);
@@ -76,6 +77,7 @@ class ImageDownloader : public QObject
 		Image::Size m_size = Image::Size::Unknown;
 		bool m_postSave;
 		bool m_forceExisting;
+		bool m_detailsOnlyForUpdate = false;
 
 		NetworkReply *m_reply = nullptr;
 		QUrl m_url;
