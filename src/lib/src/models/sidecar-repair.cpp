@@ -113,7 +113,7 @@ MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
 			log(QStringLiteral("Could not repair the missing sidecar file of `%1`").arg(path), Logger::Warning);
 			return Result::Failed;
 		}
-		log(QStringLiteral("Repaired missing sidecar file `%1`").arg(sidecar));
+		log(QStringLiteral("Repaired missing sidecar file `%1`").arg(sidecar), Logger::Info);
 		return Result::Repaired;
 	}
 	return Result::Skipped;
