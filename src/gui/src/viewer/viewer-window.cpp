@@ -995,6 +995,9 @@ void ViewerWindow::saveImageNow()
 		auto result = ok ? Image::SaveResult::Saved : Image::SaveResult::Error;
 		const Image::Size size = Image::Size::Full; // FIXME: depends on the size of m_imagePath
 		m_image->postSave(m_saveAsPending, size, result, true, true, 1);
+		if (ok) {
+			m_image->saveToMetadataDatabase();
+		}
 		saveImageNowSaved(m_image, QList<ImageSaveResult> {{ m_saveAsPending, size, result }});
 		return;
 	}

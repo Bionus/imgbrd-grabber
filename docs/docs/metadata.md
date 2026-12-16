@@ -65,9 +65,9 @@ By default, Grabber will use your filename to generate the sidecar file, appendi
 
 ## Updating metadata of existing files
 
-By default, files that already exist are skipped. If you enabled the [metadata database](#metadata-database), you can check "Update the metadata of existing files": Grabber will then load the details of the post and write its metadata again (Windows properties, Exiftool and XMP sidecar files), without downloading the file again. This applies both to files that exist at the destination and to files found elsewhere with the MD5 "ignore" setting.
+By default, files that already exist are skipped. If you enabled the [metadata database](#metadata-database), you can check "Update the metadata of existing files": Grabber will then load the details of the post and write its metadata again (Windows properties, Exiftool and XMP sidecar files), without downloading the file again. This applies both to files that exist at the destination and to files found elsewhere when [duplicate files](duplicate-files.md) are set to "Don't save".
 
-Each file is updated once for each website it is found on: the metadata database keeps track of which posts were already fetched from each website, using their post ID. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags.
+Each file is updated once for each website it is found on: the metadata database keeps track of which posts were already fetched from each website, using their post ID. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags. If you have several copies of the same image, only the ones at the destination of the current download are updated, or all of them if it is skipped because of the "Don't save" setting.
 
 Since tags mostly change shortly after a post is uploaded, you can also check "Also refresh posts younger than" a given number of days: posts already fetched from the current website are then updated again while they are younger than that. The post date is used. If the post has none, the oldest post date of the other websites the file was found on is used, and otherwise the file's modification date.
 
@@ -95,7 +95,7 @@ This allows using tokens that combine the information of all the websites a file
 
 * `%websites%`, `%websiteids%` and `%websitenames%` list all the websites the file was found on.
 * `%merged_all%`, `%merged_artist%`, `%merged_character%`, etc. combine the tags of all those websites.
-* `%merged_date%` is the oldest post date of all those websites.
+* `%merged_date%` is the oldest post date of all those websites, in UTC.
 
 For example, downloading the same image from Danbooru then Gelbooru with the Exiftool property `XMP:Subject` set to `%merged_all%` will write the tags of both websites in the second file's metadata.
 
