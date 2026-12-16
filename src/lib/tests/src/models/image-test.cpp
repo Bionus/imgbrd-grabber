@@ -547,6 +547,8 @@ TEST_CASE("Image")
 			}
 			REQUIRE(img->token<QStringList>("merged_all").count("artist1") == 1);
 			REQUIRE(img->token<QStringList>("merged_all").contains("copyright1"));
+			REQUIRE(Filename("%merged_all:ignorenamespace=general artist,includenamespace,unsafe,separator=+%").path(*img, profile, "", 0, Filename::Complex).first().contains("copyright:copyright1"));
+			REQUIRE(Filename("%merged_general:includenamespace,unsafe,separator=+%").path(*img, profile, "", 0, Filename::Complex) == QStringList("general:tag4+general:tag1+general:tag2+general:tag3"));
 			REQUIRE(img->token<QStringList>("merged_rating").count() == 2);
 			REQUIRE(img->token<QStringList>("merged_rating").first() == QString("questionable"));
 

@@ -1548,8 +1548,6 @@ void OptionsWindow::save()
 		settings->setValue("MetadataUpdateExisting", ui->checkMetadataUpdateExisting->isChecked());
 		settings->setValue("MetadataRefresh", ui->checkMetadataRefresh->isChecked());
 		settings->setValue("MetadataRefreshMaxAge", ui->spinMetadataRefreshMaxAge->value());
-		settings->remove("MetadataUpdateMaxAge"); // Replaced by "MetadataRefresh" and "MetadataRefreshMaxAge"
-		settings->remove("MetadataUpdateOncePerSource"); // Always enabled
 
 		settings->setValue("limit", ui->spinLimit->value());
 		settings->setValue("simultaneous", ui->spinSimultaneous->value());

@@ -45,7 +45,7 @@ class MetadataDatabase
 		bool isLoaded() const;
 		bool save(const MetadataDatabaseEntry &entry);
 		QList<MetadataDatabaseEntry> get(const QString &md5);
-		bool exists(const QString &website, const QString &id);
+		bool exists(const QString &website, const QString &id, const QString &md5 = QString());
 		bool remove(const QString &md5);
 		int count();
 

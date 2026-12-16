@@ -119,7 +119,8 @@ class Image : public QObject, public Downloadable
 		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
 		// Metadata
-		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false);
+		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
+		void saveToMetadataDatabase();
 		QString onlySidecarPath(const QString &path) const;
 		MetadataDatabaseEntry metadataDatabaseEntry() const;
 		QList<MetadataDatabaseEntry> knownSources(Profile *profile) const;
@@ -144,10 +145,9 @@ class Image : public QObject, public Downloadable
 		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
 		QString fixExtension(const QString &path, QString &ext, const QString &destination = QString());
 		QString convertFile(const QString &path, QString &ext, const QString &destination = QString());
-		void writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate);
+		bool writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly = false);
 		bool writesMetadataIntoFile(const QString &ext) const;
-		bool writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate);
-		void saveToMetadataDatabase();
+		bool writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly);
 
 	public slots:
 		void loadDetails(bool rateLimit = false);

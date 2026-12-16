@@ -67,6 +67,9 @@ TEST_CASE("MetadataDatabase")
 		REQUIRE(!database.exists("danbooru.donmai.us", "5680029"));
 		REQUIRE(!database.exists("tbib.org", "4204575"));
 		REQUIRE(!database.exists("", ""));
+
+		// The file of a post can be replaced by another one
+		REQUIRE(!database.exists("danbooru.donmai.us", "4204575", "00000000000000000000000000000000"));
 	}
 
 	SECTION("It returns nothing for unknown files")
