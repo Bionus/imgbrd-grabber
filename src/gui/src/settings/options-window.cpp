@@ -101,6 +101,7 @@ OptionsWindow::OptionsWindow(Profile *profile, ThemeLoader *themeLoader, QWidget
 	ui->checkInvertToggle->setChecked(settings->value("invertToggle", false).toBool());
 	ui->checkConfirmClose->setChecked(settings->value("confirm_close", true).toBool());
 	ui->checkSendUsageData->setChecked(settings->value("send_usage_data", true).toBool());
+	ui->checkAnonymizeLogs->setChecked(settings->value("anonymizeLogs", false).toBool());
 	const QList<int> checkForUpdates { 0, 24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60, -1 };
 	ui->comboCheckForUpdates->setCurrentIndex(checkForUpdates.indexOf(settings->value("check_for_updates", 24 * 60 * 60).toInt()));
 	ui->lineTempPathOverride->setText(settings->value("tempPathOverride").toString());
@@ -1306,6 +1307,8 @@ void OptionsWindow::save()
 	settings->setValue("invertToggle", ui->checkInvertToggle->isChecked());
 	settings->setValue("confirm_close", ui->checkConfirmClose->isChecked());
 	settings->setValue("send_usage_data", ui->checkSendUsageData->isChecked());
+	settings->setValue("anonymizeLogs", ui->checkAnonymizeLogs->isChecked());
+	Logger::getInstance().setAnonymizeLogs(ui->checkAnonymizeLogs->isChecked());
 	const QList<int> checkForUpdates { 0, 24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60, -1 };
 	settings->setValue("check_for_updates", checkForUpdates.at(ui->comboCheckForUpdates->currentIndex()));
 	settings->setValue("tempPathOverride", ui->lineTempPathOverride->text());

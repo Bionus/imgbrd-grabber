@@ -395,6 +395,16 @@
           </property>
          </widget>
         </item>
+        <item row="13" column="0" colspan="2">
+         <widget class="QCheckBox" name="checkAnonymizeLogs">
+          <property name="toolTip">
+           <string>Mask common login details, tokens and cookies in new log entries. Earlier entries may still contain sensitive information.</string>
+          </property>
+          <property name="text">
+           <string>Hide API keys and other credentials in logs</string>
+          </property>
+         </widget>
+        </item>
         <item row="1" column="0" colspan="2">
          <widget class="QCheckBox" name="checkUseSystemLocale">
           <property name="text">
@@ -424,6 +434,7 @@
        <zorder>labelGlobalPostFilter</zorder>
        <zorder>lineGlobalPostFilter</zorder>
        <zorder>checkSendUsageData</zorder>
+       <zorder>checkAnonymizeLogs</zorder>
        <zorder>checkGlobalPostFilterExplicit</zorder>
        <zorder>checkUseSystemLocale</zorder>
       </widget>
@@ -6074,6 +6085,7 @@
   <tabstop>checkGlobalPostFilterExplicit</tabstop>
   <tabstop>checkConfirmClose</tabstop>
   <tabstop>checkSendUsageData</tabstop>
+  <tabstop>checkAnonymizeLogs</tabstop>
   <tabstop>spinImagesPerPage</tabstop>
   <tabstop>spinColumns</tabstop>
   <tabstop>comboSource1</tabstop>
