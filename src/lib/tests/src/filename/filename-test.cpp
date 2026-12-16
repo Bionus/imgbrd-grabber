@@ -249,6 +249,10 @@ TEST_CASE("Filename")
 		REQUIRE(Filename("%date:format=yyyy%").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
 		REQUIRE(Filename("javascript:String(date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
 		REQUIRE(Filename("javascript:String(merged_date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
+
+		// File paths must be the same every time, so the date is left empty
+		assertPath(profile, noDate, "a%date%b%merged_date%c.%ext%", "abc.jpg");
+		assertPath(profile, noDate, "javascript:isNaN(date) + '-' + isNaN(merged_date)", "true-true");
 	}
 	SECTION("Merged tokens use the settings of their base token")
 	{
