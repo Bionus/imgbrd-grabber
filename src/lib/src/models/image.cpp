@@ -1018,15 +1018,16 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				{"only", Exiftool::SidecarFile::Only},
 			};
 			Exiftool &exiftool = m_profile->getExiftool();
-			const bool written = !exiftool.start() || exiftool.setMetadata(
+			if (exiftool.start() && !exiftool.setMetadata(
 				path,
 				metadata,
 				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
 				m_settings->value("Save/MetadataExiftoolKeepColorProfile", true).toBool(),
 				sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError),
 				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
-			);
-			ok = ok && written;
+			)) {
+				ok = false;
+			}
 		}
 	}
 
