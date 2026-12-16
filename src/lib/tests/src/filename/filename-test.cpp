@@ -688,6 +688,12 @@ TEST_CASE("Filename")
 		assertPath(profile, single, "javascript:gallery.id + '_p' + gallery.position + '-' + gallery.count + '.' + ext", "7331_p1-1.jpg");
 		REQUIRE(single->counter().isEmpty());
 
+		// JavaScript filenames evaluate every token, including the "grabber" one that uses the default filename
+		settings->setValue("Save/filename", "javascript:gallery.id + '.' + ext");
+		auto singleJs = ImageFactory::build(site, singleDetails, profile);
+		assertPath(profile, singleJs, "javascript:gallery.id + '_p' + gallery.position + '.' + ext", "7331_p1.jpg");
+		settings->remove("Save/filename");
+
 		// Other standalone images are not part of any gallery
 		QMap<QString, QString> standaloneDetails = details;
 		standaloneDetails.remove("name");
