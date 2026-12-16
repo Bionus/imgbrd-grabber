@@ -389,19 +389,19 @@
          </widget>
         </item>
         <item row="12" column="0" colspan="2">
-         <widget class="QCheckBox" name="checkSendUsageData">
-          <property name="text">
-           <string>Send anonymous usage data</string>
-          </property>
-         </widget>
-        </item>
-        <item row="13" column="0" colspan="2">
          <widget class="QCheckBox" name="checkAnonymizeLogs">
           <property name="toolTip">
            <string>Mask common login details, tokens and cookies in new log entries. Earlier entries may still contain sensitive information.</string>
           </property>
           <property name="text">
            <string>Hide API keys and other credentials in logs</string>
+          </property>
+         </widget>
+        </item>
+        <item row="13" column="0" colspan="2">
+         <widget class="QCheckBox" name="checkSendUsageData">
+          <property name="text">
+           <string>Send anonymous usage data</string>
           </property>
          </widget>
         </item>
@@ -433,8 +433,8 @@
        <zorder>comboCheckForUpdates</zorder>
        <zorder>labelGlobalPostFilter</zorder>
        <zorder>lineGlobalPostFilter</zorder>
-       <zorder>checkSendUsageData</zorder>
        <zorder>checkAnonymizeLogs</zorder>
+       <zorder>checkSendUsageData</zorder>
        <zorder>checkGlobalPostFilterExplicit</zorder>
        <zorder>checkUseSystemLocale</zorder>
       </widget>
@@ -6084,8 +6084,8 @@
   <tabstop>lineGlobalPostFilter</tabstop>
   <tabstop>checkGlobalPostFilterExplicit</tabstop>
   <tabstop>checkConfirmClose</tabstop>
-  <tabstop>checkSendUsageData</tabstop>
   <tabstop>checkAnonymizeLogs</tabstop>
+  <tabstop>checkSendUsageData</tabstop>
   <tabstop>spinImagesPerPage</tabstop>
   <tabstop>spinColumns</tabstop>
   <tabstop>comboSource1</tabstop>
