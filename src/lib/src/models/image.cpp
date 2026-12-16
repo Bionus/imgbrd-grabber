@@ -1100,10 +1100,13 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	};
 	const auto targetBefore = fileState(target);
 	const auto targetSidecarBefore = fileState(sidecar);
+	if (sidecarOnly && QFile::exists(sidecar)) {
+		return false;
+	}
 
 	// Only copy the file itself if its metadata can be written into it, as files can be large
 	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
-	if ((intoFile && !QFile::copy(path, workPath)) || (QFile::exists(sidecar) && !QFile::copy(sidecar, workSidecar))) {
+	if ((intoFile && !QFile::copy(path, workPath)) || (!sidecarOnly && QFile::exists(sidecar) && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
@@ -1116,6 +1119,11 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	if (fileState(target) != targetBefore || fileState(sidecar) != targetSidecarBefore) {
 		log(QStringLiteral("Not updating the metadata of `%1`, as it was modified by another program").arg(path), Logger::Warning);
 		return false;
+	}
+
+	// A repair must produce a new sidecar and never replace a file created during the scan.
+	if (sidecarOnly) {
+		return written && QFileInfo(workSidecar).size() > 0 && QFile::rename(workSidecar, sidecar);
 	}
 
 	// Only move back what was modified, keeping the temporary directory on error so that nothing is lost

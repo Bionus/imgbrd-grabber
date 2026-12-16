@@ -122,6 +122,21 @@ int Md5DatabaseSqlite::count() const
 	return m_countQuery.value(idVal).toInt();
 }
 
+QMultiHash<QString, QString> Md5DatabaseSqlite::getAll() const
+{
+	QMultiHash<QString, QString> entries;
+	QSqlQuery query(m_database);
+	query.setForwardOnly(true);
+	if (!query.exec(QStringLiteral("SELECT md5, path FROM md5s"))) {
+		log(QStringLiteral("Error reading the MD5 list: %1").arg(query.lastError().text()), Logger::Error);
+		return {};
+	}
+	while (query.next()) {
+		entries.insert(query.value(0).toString(), query.value(1).toString());
+	}
+	return entries;
+}
+
 void Md5DatabaseSqlite::setMd5s(const QMultiHash<QString, QString> &md5s)
 {
 	// Empty the database first
