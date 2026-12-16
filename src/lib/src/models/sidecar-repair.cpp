@@ -13,8 +13,13 @@
 
 
 // Work on a snapshot so the scanner never accesses the profile's database connections.
-void findMissingSidecars(QPromise<MissingSidecar> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension)
+void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension)
 {
+	const QFileInfo root(folder);
+	if (!root.isDir() || !root.isReadable()) {
+		return;
+	}
+
 	QString prefix = QDir(folder).absolutePath();
 	if (!prefix.endsWith('/')) {
 		prefix += '/';
@@ -50,6 +55,7 @@ void findMissingSidecars(QPromise<MissingSidecar> &promise, const QMultiHash<QSt
 	// List each folder once to avoid a network round trip per existing sidecar.
 	QString directory;
 	QSet<QString> sidecars;
+	QList<MissingSidecar> missing;
 	int current = 0;
 	promise.setProgressRange(0, candidates.size());
 	for (auto it = candidates.constBegin(); it != candidates.constEnd(); ++it) {
@@ -64,9 +70,10 @@ void findMissingSidecars(QPromise<MissingSidecar> &promise, const QMultiHash<QSt
 			sidecars = QSet<QString>(names.begin(), names.end());
 		}
 		if (!sidecars.contains(sidecar.fileName()) && !sidecar.exists() && QFileInfo(it->path).isFile()) {
-			promise.addResult(it.value());
+			missing.append(it.value());
 		}
 	}
+	promise.addResult(missing);
 }
 
 MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
