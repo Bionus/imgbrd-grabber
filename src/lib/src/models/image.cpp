@@ -1891,7 +1891,7 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 			}
 		}
 
-		// Missing dates are handled when the token is used (see Filename::addDateFallbacks)
+		// Missing dates fall back to the download date when used in a filename (see Filename::addDateFallbacks)
 		return ret.isValid() ? QVariant(ret) : QVariant();
 	}));
 	tokens.insert("merged_rating", Token([getKnownSources]() {
