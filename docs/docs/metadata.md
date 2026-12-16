@@ -65,7 +65,9 @@ By default, Grabber will use your filename to generate the sidecar file, appendi
 
 ## Repair missing sidecars
 
-Choose **Tools > Repair missing sidecars** to check a folder and its subfolders without running another search. Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
+Choose **Tools > Repair missing sidecars**. The **Folder** field starts with your save folder. You can paste a different path without changing your save settings. Click **Start** to check that folder and its subfolders without running another search.
+
+Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
 
 Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Values that were never stored, such as gallery positions, may be unavailable.
 
