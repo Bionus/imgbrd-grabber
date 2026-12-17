@@ -572,7 +572,7 @@ TEST_CASE("Image")
 				}
 				img = ImageFactory::build(site, details, profile);
 
-				const QString year = hasDate ? QString("2016") : QDateTime::currentDateTime().toString("yyyy");
+				const QString year = hasDate ? QString("2016") : QDateTime::currentDateTimeUtc().toString("yyyy");
 				REQUIRE(Filename("javascript:String(merged_date.getUTCFullYear())").path(*img, profile, "", 0, Filename::Complex) == QStringList(year));
 				REQUIRE(Filename("%merged_date:format=yyyy%").path(*img, profile, "", 0, Filename::Complex) == QStringList(year));
 				REQUIRE(img->token<QVariant>("merged_date").isValid() == hasDate); // The token itself is still the actual date
