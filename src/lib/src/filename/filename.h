@@ -1,6 +1,7 @@
 #ifndef FILENAME_H
 #define FILENAME_H
 
+#include <QDateTime>
 #include <QFlags>
 #include <QList>
 #include <QMap>
@@ -12,7 +13,6 @@
 class AstFilename;
 class Image;
 class Profile;
-class QDateTime;
 class QSettings;
 class QVariant;
 class Site;
@@ -67,7 +67,7 @@ class Filename
 		void setEscapeMethod(QString (*)(const QVariant &));
 
 		QStringList path(const Image &img, Profile *profile, const QString &pth = "", int counter = 0, PathFlags flags = Default) const;
-		QStringList path(QMap<QString, Token> tokens, Profile *profile, QString folder = "", int counter = 0, PathFlags flags = Default) const;
+		QStringList path(QMap<QString, Token> tokens, Profile *profile, QString folder = "", int counter = 0, PathFlags flags = Default, const QDateTime &downloadDate = {}) const;
 
 		/**
 		 * Check whether the filename is valid or not.

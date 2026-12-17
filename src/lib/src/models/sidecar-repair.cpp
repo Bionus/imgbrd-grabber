@@ -12,6 +12,37 @@
 #include "tags/tag.h"
 
 
+// Keep the original spelling for file operations and compare names conservatively
+// on platforms where the default filesystem ignores case.
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+	static constexpr auto SidecarCaseSensitivity = Qt::CaseInsensitive;
+#else
+	static constexpr auto SidecarCaseSensitivity = Qt::CaseSensitive;
+#endif
+
+// Normal saves have no snapshot of the MD5 list. Check for other eligible files
+// that would use the same XMP name before updating an existing file.
+bool hasSharedSidecar(const QString &path, const QStringList &extensions)
+{
+	const QFileInfo file(path);
+	const QString base = file.completeBaseName();
+	int matches = 0;
+	const QStringList names = file.dir().entryList(QDir::Files | QDir::Hidden, QDir::NoSort);
+	for (const QString &name : names) {
+		if (name.lastIndexOf('.') != base.size() || !name.startsWith(base, SidecarCaseSensitivity)) {
+			continue;
+		}
+		const QString ext = name.mid(base.size() + 1);
+		if (ext.compare("xmp", Qt::CaseInsensitive) == 0 || (!extensions.isEmpty() && !extensions.contains(ext, Qt::CaseInsensitive))) {
+			continue;
+		}
+		if (++matches > 1) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Work on a snapshot so the scanner never accesses the profile's database connections.
 void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension)
 {
@@ -44,15 +75,18 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 
 		// Different media can share one sidecar name when the extension is omitted.
 		const QString sidecar = QDir::fromNativeSeparators(Exiftool::sidecarPath(path, omitExtension));
-		auto found = candidates.find(sidecar);
+		const QString key = SidecarCaseSensitivity == Qt::CaseInsensitive ? sidecar.toCaseFolded() : sidecar;
+		auto found = candidates.find(key);
 		if (found == candidates.end()) {
-			candidates.insert(sidecar, { path, it.key() });
-		} else if (found->md5 != it.key()) {
+			candidates.insert(key, { path, it.key() });
+		} else if (!QFileInfo(found->path).isFile()) {
+			*found = { path, it.key() };
+		} else if (found->md5 != it.key() && QFileInfo(path).isFile()) {
 			found->md5.clear();
 		}
 	}
 
-	// List each folder once to avoid a network round trip per existing sidecar.
+	// Reuse the directory listing to avoid a network round trip per existing sidecar.
 	QString directory;
 	QSet<QString> sidecars;
 	QList<MissingSidecar> missing;
@@ -63,7 +97,7 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 			return;
 		}
 		promise.setProgressValue(++current);
-		const QFileInfo sidecar(it.key());
+		const QFileInfo sidecar(Exiftool::sidecarPath(it->path, omitExtension));
 		if (directory != sidecar.path()) {
 			directory = sidecar.path();
 			const QStringList names = QDir(directory).entryList({ "*.xmp" }, QDir::Files | QDir::Hidden, QDir::NoSort);

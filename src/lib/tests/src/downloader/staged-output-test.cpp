@@ -152,16 +152,16 @@ TEST_CASE("Staged conversion checks the destination before rewriting the working
 	} else {
 		REQUIRE(QFile::copy(src, dir.filePath("out.png")));
 		settings->setValue("Save/headerDetection", true);
-		REQUIRE(img->processFile(src, dest) == src);
+		REQUIRE(img->processFile(src, dest).path == src);
 		settings->setValue("Save/headerDetection", false);
 		settings->setValue("Save/ImageConversion/JPG/to", "png");
 		settings->setValue("Save/ImageConversionOverwrite", false);
-		REQUIRE(img->processFile(src, dest) == src);
+		REQUIRE(img->processFile(src, dest).path == src);
 		// With the destination free, both backends must still respect a local collision.
 		REQUIRE(QFile::remove(dir.filePath("out.png")));
 		REQUIRE(QFile::copy(src, dir.filePath("work.png")));
 		settings->setValue("Save/ImageConversion/JPG/backend", GENERATE(QString("ImageMagick"), QString("FFmpeg")));
 	}
-	REQUIRE(img->processFile(src, dest) == src);
+	REQUIRE(img->processFile(src, dest).path == src);
 	REQUIRE(QFile::exists(src));
 }

@@ -24,8 +24,8 @@
 #include "tags/tag-name-format.h"
 
 
-FilenameExecutionVisitor::FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings)
-	: FilenameVisitorJavaScript(settings), m_tokens(tokens), m_settings(settings)
+FilenameExecutionVisitor::FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings, const QMap<QString, Token> *conditionTokens)
+	: FilenameVisitorJavaScript(settings), m_tokens(tokens), m_conditionTokens(conditionTokens ? *conditionTokens : tokens), m_settings(settings)
 {}
 
 void FilenameExecutionVisitor::setEscapeMethod(QString (*escapeMethod)(const QVariant &))
@@ -51,7 +51,7 @@ QString FilenameExecutionVisitor::run(const FilenameNodeRoot &node)
 
 void FilenameExecutionVisitor::visit(const FilenameNodeConditional &node)
 {
-	FilenameConditionVisitor conditionVisitor(m_tokens, m_settings);
+	FilenameConditionVisitor conditionVisitor(m_conditionTokens, m_settings);
 	bool valid = conditionVisitor.run(*node.condition);
 
 	if (valid && node.ifTrue != nullptr) {

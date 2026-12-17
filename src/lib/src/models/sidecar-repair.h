@@ -23,6 +23,8 @@ struct MissingSidecar
 	Result repair(Profile *profile) const;
 };
 
+bool hasSharedSidecar(const QString &path, const QStringList &extensions);
+
 // A successful scan returns one list, possibly empty. An inaccessible folder produces no result.
 void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension);
 

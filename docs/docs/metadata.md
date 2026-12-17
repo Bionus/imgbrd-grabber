@@ -69,7 +69,7 @@ Choose **Tools > Repair missing sidecars**. The **Folder** field starts with you
 
 Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
 
-Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Values that were never stored, such as gallery positions, may be unavailable.
+Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions and gallery positions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
 
 The tool leaves the media and existing sidecars alone. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
 
@@ -78,20 +78,22 @@ The tool leaves the media and existing sidecars alone. It skips files with ambig
 
 By default, files that already exist are skipped. If you enabled the [metadata database](#metadata-database), you can check "Update the metadata of existing files": Grabber will then load the details of the post and write its metadata again (Windows properties, Exiftool and XMP sidecar files), without downloading the file again. This applies both to files that exist at the destination and to files found elsewhere when [duplicate files](duplicate-files.md) are set to "Don't save".
 
-Each file is updated once for each website it is found on: the metadata database keeps track of which posts were already fetched from each website, using their post ID. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags. If you have several copies of the same image, only the ones at the destination of the current download are updated, or all of them if it is skipped because of the "Don't save" setting.
+Grabber tracks each file by MD5 and updates it once per post ID on each website. Two posts on the same website can each contribute tags for the same file. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags. If you have several copies of the same image, only the ones at the destination of the current download are updated, or all of them if it is skipped because of the "Don't save" setting.
 
 Since tags mostly change shortly after a post is uploaded, you can also check "Also refresh posts younger than" a given number of days: posts already fetched from the current website are then updated again while they are younger than that. The post date is used. If the post has none, the oldest post date of the other websites the file was found on is used, and otherwise the file's modification date.
 
-| Found on... | Refresh disabled | Refresh enabled |
+| Post for this file on this website | Refresh disabled | Refresh enabled |
 |---|---|---|
-| A new website | Updated once | Updated once |
-| A website it was already fetched from | Skipped | Updated if the post is younger than the given number of days |
+| New post ID | Updated once | Updated once |
+| Previously recorded post ID | Skipped | Updated if the post is younger than the given number of days |
 
-Grabber only updates files that it knows contain this image: either because they are in its MD5 list for this image, or because their content has the same MD5. Another image that happens to have the same file name is never modified. For websites that don't provide the MD5 of their images, existing files can only be updated if your filename makes Grabber download the image first, for example with `%md5%`.
+Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement. For websites that don't provide the MD5 of their images, existing files can only be updated if your filename makes Grabber download the image first, for example with `%md5%`.
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
 When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. In that case, only the sidecar file is written.
+
+If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. Grabber skips the update when two eligible files share that name. Include the extension to give each file its own sidecar.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 

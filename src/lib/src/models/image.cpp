@@ -4,6 +4,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkRequest>
@@ -798,9 +799,9 @@ static bool destinationExists(const QString &destination, const QString &newExt)
  * @param path The file to process.
  * @param destination If the file is processed outside of its destination, the path it will be moved to, so that
  *                    processing doesn't overwrite existing destination files when it is not allowed.
- * @return The path of the processed file, which can differ from the original one.
+ * @return The processed path and whether the conversion allows replacing its destination.
  */
-QString Image::processFile(const QString &path, const QString &destination)
+Image::ProcessedFile Image::processFile(const QString &path, const QString &destination)
 {
 	QString ext = extension();
 	const QString fixedPath = fixExtension(path, ext, destination);
@@ -904,7 +905,7 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 	if (process) {
 		const QString previousPath = path;
 		const QDateTime previousDate = QFileInfo(path).lastModified();
-		path = convertFile(path, ext);
+		path = convertFile(path, ext).path;
 
 		// Converting a file or writing metadata into it resets its date
 		if (date.isValid() && (path != previousPath || QFileInfo(path).lastModified() != previousDate)) {
@@ -920,9 +921,18 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 	return path;
 }
 
-QString Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
+Image::ProcessedFile Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
 {
 	QString path = originalPath;
+	bool overwriteOutput = false;
+	const auto converted = [&](const QString &result, bool overwrite) {
+		// Only a successful conversion can allow replacement at the final destination.
+		if (result != path) {
+			path = result;
+			overwriteOutput = overwrite;
+		}
+		ext = getExtension(path);
+	};
 	const auto canWrite = [&destination](const QString &newExt, bool overwrite) {
 		if (!overwrite && destinationExists(destination, newExt)) {
 			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
@@ -951,6 +961,7 @@ QString Image::convertFile(const QString &originalPath, QString &ext, const QStr
 		} else if (blocked && (convertEnabled || (remuxEnabled && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")))) {
 			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `mp4`").arg(destination), Logger::Error);
 		}
+		overwriteOutput = path != originalPath && overwrite;
 	}
 
 	// Image conversion
@@ -960,11 +971,10 @@ QString Image::convertFile(const QString &originalPath, QString &ext, const QStr
 		const QString backend = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/backend", m_settings->value("Save/ImageConversionBackend", "ImageMagick")).toString();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
 		if (backend == QStringLiteral("ImageMagick")) {
-			path = ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout);
+			converted(ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout), imgOverwrite);
 		} else if (backend == QStringLiteral("FFmpeg")) {
-			path = FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout);
+			converted(FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout), imgOverwrite);
 		}
-		ext = getExtension(path);
 	}
 
 	// Ugoira conversion
@@ -974,15 +984,14 @@ QString Image::convertFile(const QString &originalPath, QString &ext, const QStr
 		const bool overwrite = m_settings->value("Save/ConvertUgoiraOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
 		if (canWrite(targetUgoiraExt, overwrite)) {
-			path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
-			ext = getExtension(path);
+			converted(FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout), overwrite);
 		}
 	}
 
 	// Metadata
 	writeMetadata(path, ext, QDateTime::currentDateTime());
 
-	return path;
+	return { path, overwriteOutput };
 }
 
 /**
@@ -997,8 +1006,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 	// The known sources may have changed since the tokens were generated
 	refreshTokens();
 
-	QMap<QString, Token> tokens = this->tokens(m_profile);
-	Filename::addDateFallbacks(tokens, downloadDate);
+	const auto &tokens = this->tokens(m_profile);
 	bool ok = true;
 
 	#ifdef WIN_FILE_PROPS
@@ -1017,7 +1025,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				clearAllWindowsProperties(path);
 			}
 			for (const auto &pair : metadataPropsys) {
-				const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex);
+				const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
 				if (!values.isEmpty()) {
 					setWindowsProperty(path, pair.first, values.first());
 				}
@@ -1032,7 +1040,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 		QMap<QString, QString> metadata;
 		const auto metadataExiftool = getMetadataExiftool(m_settings);
 		for (const auto &pair : metadataExiftool) {
-			const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex);
+			const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
 			if (!values.isEmpty()) {
 				metadata.insert(pair.first, values.first());
 			}
@@ -1102,9 +1110,10 @@ static bool replaceFile(const QString &source, const QString &destination)
  * @param path The path of the existing file.
  * @param downloadDate The date used for posts without a date.
  * @param sidecarOnly Whether to only write the sidecar file.
+ * @param mediaReplaced Set to true if the media was replaced, even if moving the sidecar then failed.
  * @return Whether the metadata was written and moved back.
  */
-bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly)
+bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly, bool &mediaReplaced)
 {
 	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
 	if (!dir.isValid()) {
@@ -1164,6 +1173,7 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	};
 	if (intoFile && fileState(workPath) != fileBefore) {
 		moveBack(workPath, target);
+		mediaReplaced = moved;
 	}
 	if (fileState(workSidecar) != sidecarBefore) {
 		moveBack(workSidecar, sidecar);
@@ -1194,6 +1204,25 @@ QString Image::onlySidecarPath(const QString &path) const
 	return Exiftool::sidecarPath(path, m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool());
 }
 
+// A search result may provide types for only some tags. Keep earlier types only
+// for tags still on this post and never override a type supplied by the source.
+static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabaseEntry &stored)
+{
+	QSet<QString> untyped(current.allTags.constBegin(), current.allTags.constEnd());
+	for (const QStringList &names : qAsConst(current.tags)) {
+		for (const QString &name : names) {
+			untyped.remove(name);
+		}
+	}
+	for (auto it = stored.tags.constBegin(); it != stored.tags.constEnd(); ++it) {
+		for (const QString &name : it.value()) {
+			if (untyped.remove(name)) {
+				current.tags[it.key()].append(name);
+			}
+		}
+	}
+}
+
 /**
  * Store this image's metadata in the metadata database, if enabled.
  */
@@ -1207,13 +1236,11 @@ void Image::saveToMetadataDatabase()
 	if (database != nullptr) {
 		MetadataDatabaseEntry entry = metadataDatabaseEntry();
 
-		// The tags of search results don't always have a type, so keep the types already known for this post
-		if (entry.tags.isEmpty()) {
-			const QList<MetadataDatabaseEntry> storedEntries = database->get(entry.md5);
-			for (const MetadataDatabaseEntry &stored : storedEntries) {
-				if (stored.website == entry.website && stored.id == entry.id) {
-					entry.tags = stored.tags;
-				}
+		const QList<MetadataDatabaseEntry> storedEntries = database->get(entry.md5);
+		for (const MetadataDatabaseEntry &stored : storedEntries) {
+			if (stored.website == entry.website && stored.id == entry.id) {
+				retainTagTypes(entry, stored);
+				break;
 			}
 		}
 
@@ -1237,12 +1264,27 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 
 	log(QStringLiteral("Updating metadata of `%1`").arg(path), Logger::Info);
 
-	// Posts without a date use the date of the file, which is the download date as updating metadata doesn't change it
+	// Read missing dimensions from the media even when only the sidecar will be staged.
+	const QSize postSize = size();
+	if (postSize.isEmpty()) {
+		const QSize dimensions = QImageReader(path).size();
+		if (!dimensions.isEmpty()) {
+			setSize(dimensions, Size::Full);
+		}
+	}
+
 	const QDateTime previousDate = QFileInfo(path).lastModified();
+	bool mediaReplaced = false;
 	const bool ok = useTemporaryDirectory
-		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly)
+		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly, mediaReplaced)
 		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
-	if (sidecarOnly || !QFile::exists(path)) {
+	// Other registered copies may have been resized differently.
+	if (size() != postSize) {
+		setSize(postSize, Size::Full);
+	}
+
+	// A rejected staged write must not change the timestamp of a concurrent edit.
+	if (sidecarOnly || (useTemporaryDirectory && !ok && !mediaReplaced) || !QFile::exists(path)) {
 		return ok;
 	}
 
@@ -1353,9 +1395,7 @@ QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
 					if (!updated.date.isValid()) {
 						updated.date = entry.date;
 					}
-					if (updated.tags.isEmpty()) {
-						updated.tags = entry.tags;
-					}
+					retainTagTypes(updated, entry);
 					ret.append(updated);
 					currentFound = true;
 				} else {

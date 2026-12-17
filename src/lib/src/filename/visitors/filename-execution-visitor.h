@@ -18,7 +18,7 @@ class Token;
 class FilenameExecutionVisitor : public FilenameVisitorJavaScript
 {
 	public:
-		explicit FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings);
+		explicit FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings, const QMap<QString, Token> *conditionTokens = nullptr);
 		void setEscapeMethod(QString (*)(const QVariant &));
 		void setKeepInvalidTokens(bool keepInvalidTokens);
 
@@ -46,6 +46,7 @@ class FilenameExecutionVisitor : public FilenameVisitorJavaScript
 
 	private:
 		const QMap<QString, Token> &m_tokens;
+		const QMap<QString, Token> &m_conditionTokens;
 		QSettings *m_settings;
 		QString (*m_escapeMethod)(const QVariant &) = nullptr;
 		bool m_keepInvalidTokens = false;

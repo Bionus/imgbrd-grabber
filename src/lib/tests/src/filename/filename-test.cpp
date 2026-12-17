@@ -228,6 +228,8 @@ TEST_CASE("Filename")
 			{ "date", Token(QVariant(postDate)) },
 			{ "merged_date", Token([]() { return QVariant(); }) },
 		};
+		// Conditions use the source data even when the output falls back to the file date.
+		REQUIRE(Filename("<%date%?dated:undated>-<%merged_date%?known:missing>-%merged_date:format=yyyy%").path(tokens, profile, "", 0, Filename::Complex, downloadDate) == QStringList("dated-missing-2024"));
 		Filename::addDateFallbacks(tokens, downloadDate);
 		REQUIRE(tokens["date"].value().toDateTime() == postDate);
 		REQUIRE(tokens["merged_date"].value().toDateTime() == downloadDate);
@@ -247,6 +249,7 @@ TEST_CASE("Filename")
 
 		const QString year = QDateTime::currentDateTime().toString("yyyy");
 		REQUIRE(Filename("%date:format=yyyy%").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
+		REQUIRE(Filename("<%date%?dated:undated>-<%merged_date%?known:missing>").path(*noDate, profile, "", 7, Filename::Complex) == QStringList("undated-missing"));
 		REQUIRE(Filename("javascript:String(date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
 		REQUIRE(Filename("javascript:String(merged_date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
 	}
