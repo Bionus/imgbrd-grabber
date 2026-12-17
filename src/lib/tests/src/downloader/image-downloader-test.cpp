@@ -98,6 +98,25 @@ TEST_CASE("ImageDownloader")
 		assertDownload(profile, img, &downloader, expected, true);
 	}
 
+	SECTION("Ugoira conversion alone does not require the HTML post")
+	{
+		profile->getSettings()->setValue("Save/ConvertUgoira", true);
+		QMap<QString, QString> details {
+			{ "id", "7331" },
+			{ "file_url", "https://test.com/img/animation.zip" },
+			{ "page_url", "/unavailable" },
+		};
+		auto img = ImageFactory::build(site, details, profile);
+		REQUIRE(site->detailsApi() != nullptr);
+
+		// Reuse a local file and skip post-processing to test the request without running FFmpeg.
+		img->setSavePath("tests/resources/image_1x1.png");
+		const QString path = QDir::toNativeSeparators("tests/resources/tmp/out.zip");
+		ImageDownloader downloader(profile, img, QStringList { path }, 1, false, false, nullptr, false, false, Image::Size::Full, false);
+		assertDownload(profile, img, &downloader, {{ path, Image::Size::Full, Image::SaveResult::Saved }}, true);
+		REQUIRE(img->ugoiraFrameInformation().size() == 2);
+	}
+
 	SECTION("SuccessLoadTags")
 	{
 		auto img = createImage(profile, site);
