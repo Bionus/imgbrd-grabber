@@ -116,14 +116,23 @@ QList<QMap<QString, Token>> Filename::expandTokens(const QMap<QString, Token> &t
 	ret.append(tokens);
 
 	const bool isJavascript = m_format.startsWith(QLatin1String("javascript:"));
+	QSet<QString> variables;
+	if (isJavascript) {
+		// Expanding both "artist" and "merged_artist" for a reference to just
+		// the latter would multiply the number of generated paths.
+		static const QRegularExpression identifier("[$\\w]+");
+		auto matches = identifier.globalMatch(m_format);
+		while (matches.hasNext()) {
+			variables.insert(matches.next().captured());
+		}
+	}
 	for (auto it = tokens.constBegin(); it != tokens.constEnd(); ++it) {
 		const QString &key = it.key();
 		const Token &token = it.value();
 
 		// Check if the token is used first, to avoid evaluating lazy tokens for nothing
-		const bool hasToken = !isJavascript && m_ast->tokens().contains(key);
-		const bool hasVar = isJavascript && m_format.contains(key);
-		if (!hasToken && !hasVar) {
+		const bool used = isJavascript ? (variables.contains(key) || variables.contains(key + "s")) : m_ast->tokens().contains(key);
+		if (!used) {
 			continue;
 		}
 

@@ -724,6 +724,14 @@ TEST_CASE("Filename")
 		REQUIRE(replaces[1]["copyright"].toString() == QString("crossover"));
 		REQUIRE(replaces[1]["character"].toString() == QString("character2"));
 	}
+	SECTION("JavaScript expands a merged variable independently of its base token")
+	{
+		settings->setValue("Save/character_multiple", "multiple");
+		const Filename merged("javascript:merged_character");
+		const Filename both("javascript:character + merged_character");
+		REQUIRE(merged.expandTokens(img->tokens(profile), settings).size() == 2);
+		REQUIRE(both.expandTokens(img->tokens(profile), settings).size() == 4);
+	}
 	SECTION("ExpandTokensMatrix")
 	{
 		QString format = "%artist%/%copyright%/%character%/%md5%.%ext%";

@@ -1199,9 +1199,12 @@ static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabas
 /**
  * Store this image's metadata in the metadata database, if enabled.
  */
-void Image::saveToMetadataDatabase()
+void Image::saveToMetadataDatabase(bool metadataWritten)
 {
-	if (!m_settings->value("Save/MetadataDatabase", false).toBool()) {
+	// Withhold a new row after a failed write only if an existing-file update
+	// can retry it. Otherwise keep the source data for merging and offline repair.
+	if (!m_settings->value("Save/MetadataDatabase", false).toBool()
+		|| (!metadataWritten && m_settings->value("Save/MetadataUpdateExisting", false).toBool())) {
 		return;
 	}
 

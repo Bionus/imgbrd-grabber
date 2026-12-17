@@ -130,7 +130,8 @@ void ImageDownloader::save()
 	// We don't need to load the image details of files already in the MD5 list and that should be skipped
 	const QPair<QString, QString> md5Result = m_profile->md5Action(m_image->md5(), md5Path);
 	const QString &md5action = md5Result.first;
-	const bool updateDuplicate = md5action == "ignore" && QFile::exists(md5Result.second) && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
+	const bool ignoreDuplicate = md5action == "ignore" && QFile::exists(md5Result.second);
+	const bool updateDuplicate = ignoreDuplicate && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
 	if (md5action == "ignore" && !m_force && !updateDestinations && !updateDuplicate) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
@@ -154,16 +155,24 @@ void ImageDownloader::save()
 	const bool filenameNeedTags = needTags == 2 || (needTags == 1 && m_image->hasUnknownTag());
 	const int metadataTagLevel = existingToUpdate ? metadataNeedExactTags(m_profile->getSettings()) : 0;
 	const bool metadataNeedTags = metadataTagLevel == 2 || (metadataTagLevel == 1 && m_image->hasUnknownTag());
-	if (!blacklistNeedTags && !needFileUrl && !needUgoiraData && !metadataNeedTags && (!m_loadTags || !m_paths.isEmpty() || !filenameNeedTags)) {
+
+	// The database needs the post's tags and date even if no template uses them.
+	// An incomplete search result would otherwise erase tags on refresh.
+	const bool databaseNeedsDetails = m_postSave && m_size != Image::Size::Thumbnail && m_image->id() > 0
+		&& (existingToUpdate || !destinationsExist || m_force)
+		&& m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool()
+		&& (forcedTokens.contains("tags") || forcedTokens.contains("*") || (forcedTokens.contains("date") && !m_image->createdAt().isValid()))
+		&& m_image->parentSite()->detailsApi() != nullptr;
+	if (!blacklistNeedTags && !needFileUrl && !needUgoiraData && !metadataNeedTags && !databaseNeedsDetails && (!m_loadTags || !m_paths.isEmpty() || !filenameNeedTags)) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
 	}
 
 	// If the details are only needed to update the metadata of existing files, failing to load them is not an error
 	// MD5 duplicates are skipped no matter their filename or tags
-	m_detailsOnlyForUpdate = existingToUpdate && (updateDuplicate || (!blacklistNeedTags && !filenameNeedExactTags));
+	m_detailsOnlyForUpdate = existingToUpdate && (ignoreDuplicate || (!blacklistNeedTags && !filenameNeedExactTags));
 
-	log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags), Logger::Info);
+	log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags || databaseNeedsDetails), Logger::Info);
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 	m_image->loadDetails();
 }
@@ -714,7 +723,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	}
 
 	// A single database entry covers all destinations, including existing copies.
-	// Record a new post only after all of its metadata writes have succeeded.
+	// Wait for all writes before deciding whether the post needs a retry.
 	const MetadataUpdate update = updateExistingMetadata(m_paths);
 	bool metadataOk = update != MetadataUpdate::Failed;
 	const bool stage = useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied);
@@ -722,8 +731,8 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	const bool savedNew = std::any_of(results.constBegin(), results.constEnd(), [saveResult](const ImageSaveResult &file) {
 		return file.result == saveResult;
 	});
-	if (m_postSave && metadataOk && (update == MetadataUpdate::Written || savedNew)) {
-		m_image->saveToMetadataDatabase();
+	if (m_postSave && (update == MetadataUpdate::Written || savedNew)) {
+		m_image->saveToMetadataDatabase(metadataOk);
 	}
 	return results;
 }

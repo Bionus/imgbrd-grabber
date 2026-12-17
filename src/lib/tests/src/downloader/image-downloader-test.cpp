@@ -79,6 +79,42 @@ void assertDownload(Profile *profile, QSharedPointer<Image> img, ImageDownloader
 }
 
 
+TEST_CASE("The metadata database requests tags supplied only by the details endpoint")
+{
+	setupSource("Anime pictures");
+	setupSite("Anime pictures", "anime-pictures.net");
+	const QScopedPointer<Profile> profile(makeProfile());
+	Site *site = profile->getSites().value("anime-pictures.net");
+	REQUIRE(site != nullptr);
+	QSettings *settings = profile->getSettings();
+	settings->setValue("Save/MetadataDatabase", true);
+	settings->setValue("Save/MetadataUpdateExisting", true);
+	settings->setValue("Save/MetadataRefresh", true);
+
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	auto img = createImage(profile.data(), site, false, QDateTime::currentDateTime());
+	img->setTags({});
+	const QString dest = QDir::toNativeSeparators(dir.filePath("existing.jpg"));
+	REQUIRE(QFile::copy("tests/resources/image_1x1.png", dest));
+	profile->addMd5(img->md5(), dest);
+	auto stored = img->metadataDatabaseEntry();
+	stored.allTags = QStringList { "previous" };
+	REQUIRE(profile->metadataDatabase()->save(stored));
+
+	QFile details(dir.filePath("details.json"));
+	REQUIRE(details.open(QFile::WriteOnly));
+	REQUIRE(details.write(R"({"post":{"id":7331,"md5":"1bc29b36f623ba82aaf6724fd3b16718","ext":".jpg"},"tags":[{"tag":{"tag":"current","num":1,"type":2}}]})") > 0);
+	details.close();
+	CustomNetworkAccessManager::NextFiles.enqueue(details.fileName());
+
+	ImageDownloader downloader(profile.data(), img, QStringList { dest }, 1, false, false, nullptr, false);
+	assertDownload(profile.data(), img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+	const auto entries = profile->metadataDatabase()->get(img->md5());
+	REQUIRE(entries.count() == 1);
+	REQUIRE(entries.first().allTags == QStringList("current"));
+}
+
 TEST_CASE("ImageDownloader")
 {
 	QDir("tests/resources/").mkdir("tmp");
@@ -789,8 +825,10 @@ TEST_CASE("ImageDownloader")
 				SKIP("Exiftool is not installed");
 			}
 			const QString mode = GENERATE(QString("both"), QString("on_error"));
-			const QString operation = GENERATE(QString("existing"), QString("copy"), QString("staged"));
+			const QString operation = GENERATE(QString("existing"), QString("copy"), QString("staged"), QString("database only"));
 			CAPTURE(mode, operation);
+			const bool updates = operation != "database only";
+			settings->setValue("Save/MetadataUpdateExisting", updates);
 			settings->setValue("Save/MetadataExiftoolSidecar", mode);
 			settings->setValue("Save/MetadataExiftool/1/value", "%id%");
 			auto img = createImage(profile, site);
@@ -813,7 +851,7 @@ TEST_CASE("ImageDownloader")
 			const auto expected = existing ? Image::SaveResult::AlreadyExistsDisk : Image::SaveResult::Copied;
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, expected }}, true);
 			REQUIRE(QFile::remove(dest + ".xmp"));
-			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty() == (mode == "both"));
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty() == (updates && mode == "both"));
 		}
 
 		SECTION("Writes metadata in the temporary directory when one is set")
