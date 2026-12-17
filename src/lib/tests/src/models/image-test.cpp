@@ -575,12 +575,21 @@ TEST_CASE("Image")
 			img = ImageFactory::build(site, details, profile);
 			REQUIRE(img->metadataDatabaseEntry().tags.isEmpty());
 			REQUIRE(img->token<QStringList>("merged_artist") == QStringList("artist1"));
+			REQUIRE(img->token<QStringList>("merged_copyright").isEmpty());
 
 			img->saveToMetadataDatabase();
 			const QList<MetadataDatabaseEntry> entries = profile->metadataDatabase()->get(img->md5());
 			REQUIRE(entries.count() == 1);
 			REQUIRE(entries[0].tags.value("artist") == QStringList("artist1"));
+			REQUIRE(entries[0].tags.value("general") == QStringList("tag1"));
+			REQUIRE(!entries[0].tags.contains("copyright"));
 			REQUIRE(entries[0].allTags == QStringList({ "artist1", "tag1" }));
+
+			// A new type takes precedence without losing the known type of the other tag.
+			img->setTags({ Tag("artist1", "character"), Tag("tag1") });
+			REQUIRE(img->token<QStringList>("merged_artist").isEmpty());
+			REQUIRE(img->token<QStringList>("merged_character") == QStringList("artist1"));
+			REQUIRE(img->token<QStringList>("merged_general") == QStringList("tag1"));
 		}
 
 		SECTION("Website names use the profile, or the URL for unknown websites")
