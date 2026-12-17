@@ -1,4 +1,5 @@
 #include "image-magick.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -50,16 +51,20 @@ QString ImageMagick::convert(const QString &file, const QString &extension, bool
 		log(QStringLiteral("Cannot convert file that does not exist: `%1`").arg(file), Logger::Error);
 		return file;
 	}
-	if (QFile::exists(destination) && !overwrite) {
+	const QFileInfo previous(destination);
+	const bool existed = previous.exists();
+	if (existed && !overwrite) {
 		log(QStringLiteral("Converting the file `%1` would overwrite another file: `%2`").arg(file, destination), Logger::Error);
 		return file;
 	}
 
-	// Execute the conversion command
+	// A numbered conversion may leave an older single-file output untouched.
+	const auto previousDate = previous.lastModified();
+	const auto previousSize = previous.size();
 	const QStringList params = { file, destination };
 	if (!execute(params, msecs)) {
-		// Cleanup failed conversions
-		if (QFile::exists(destination)) {
+		// Only clean up a file created by this conversion.
+		if (!existed && QFile::exists(destination)) {
 			log(QStringLiteral("Cleaning up failed conversion target file: `%1`").arg(destination), Logger::Warning);
 			QFile::remove(destination);
 		}
@@ -70,7 +75,7 @@ QString ImageMagick::convert(const QString &file, const QString &extension, bool
 	// Multi-frame inputs can produce only numbered files (e.g. photo-0.jpg).
 	// Keep the original as the main file so staging can publish it and the frames.
 	const QFileInfo output(destination);
-	if (!output.isFile() || output.size() == 0) {
+	if (!output.isFile() || output.size() == 0 || (existed && output.size() == previousSize && output.lastModified() == previousDate)) {
 		log(QStringLiteral("ImageMagick did not produce a single output file at %1, keeping the original").arg(destination), Logger::Warning);
 		return file;
 	}
@@ -79,7 +84,7 @@ QString ImageMagick::convert(const QString &file, const QString &extension, bool
 	setFileCreationDate(destination, info.lastModified());
 
 	// On success, delete the original file if requested
-	if (deleteOriginal) {
+	if (deleteOriginal && info != output) {
 		QFile::remove(file);
 	}
 

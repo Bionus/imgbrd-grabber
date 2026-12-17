@@ -994,8 +994,9 @@ void ViewerWindow::saveImageNow()
 		bool ok = QFile(m_imagePath).copy(m_saveAsPending);
 		auto result = ok ? Image::SaveResult::Saved : Image::SaveResult::Error;
 		const Image::Size size = Image::Size::Full; // FIXME: depends on the size of m_imagePath
-		if (ok && m_image->postSave(m_saveAsPending, size, result, true, true, 1).metadataWritten) {
-			m_image->saveToMetadataDatabase();
+		if (ok) {
+			const auto processed = m_image->postSave(m_saveAsPending, size, result, true, true, 1);
+			m_image->saveToMetadataDatabase(processed.metadataWritten);
 		}
 		saveImageNowSaved(m_image, QList<ImageSaveResult> {{ m_saveAsPending, size, result }});
 		return;
