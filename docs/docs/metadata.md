@@ -71,7 +71,7 @@ Grabber checks files in its MD5 list using the Exiftool extensions and sidecar n
 
 Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions and gallery positions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
 
-The tool leaves the media and existing sidecars alone. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
+The tool leaves the media and existing sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
 
 
 ## Updating metadata of existing files
@@ -91,9 +91,11 @@ Grabber checks the content of unregistered files against the source MD5. It trus
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
-When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. In that case, only the sidecar file is written.
+When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. In that case, Grabber creates the sidecar in a temporary directory and leaves the media alone. If another program creates the sidecar during the repair, Grabber keeps that copy.
 
-If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. Grabber skips the update when two eligible files share that name. Include the extension to give each file its own sidecar.
+For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
+
+If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. Grabber skips the update when two eligible files share that name. This can also happen with a converted animation and its original ZIP when both extensions are enabled. Include the extension to give each file its own sidecar.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 

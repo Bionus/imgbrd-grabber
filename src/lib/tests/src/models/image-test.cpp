@@ -590,6 +590,11 @@ TEST_CASE("Image")
 			REQUIRE(img->token<QStringList>("merged_artist").isEmpty());
 			REQUIRE(img->token<QStringList>("merged_character") == QStringList("artist1"));
 			REQUIRE(img->token<QStringList>("merged_general") == QStringList("tag1"));
+
+			img->setTags({ Tag("artist1", "studio") });
+			REQUIRE(img->token<QStringList>("merged_artist").isEmpty());
+			img->saveToMetadataDatabase();
+			REQUIRE_FALSE(profile->metadataDatabase()->get(img->md5()).first().tags.contains("artist"));
 		}
 
 		SECTION("Website names use the profile, or the URL for unknown websites")

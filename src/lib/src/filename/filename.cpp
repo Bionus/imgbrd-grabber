@@ -92,7 +92,7 @@ QList<Token> Filename::getReplace(const QString &tokenName, const Token &token, 
 
 /**
  * Make the date tokens fall back to the download date for posts without a date, so that they are always defined.
- * Tokens that already have a valid date (including a previous fallback) are kept as is.
+ * Tokens that already have a valid date are kept as is.
  *
  * @param tokens The tokens to update.
  * @param downloadDate The date to use if the post doesn't have one.

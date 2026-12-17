@@ -67,6 +67,14 @@ QString ImageMagick::convert(const QString &file, const QString &extension, bool
 		return file;
 	}
 
+	// Multi-frame inputs can produce only numbered files (e.g. photo-0.jpg).
+	// Keep the original as the main file so staging can publish it and the frames.
+	const QFileInfo output(destination);
+	if (!output.isFile() || output.size() == 0) {
+		log(QStringLiteral("ImageMagick did not produce a single output file at %1, keeping the original").arg(destination), Logger::Warning);
+		return file;
+	}
+
 	// Copy file creation information
 	setFileCreationDate(destination, info.lastModified());
 

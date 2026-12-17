@@ -85,6 +85,14 @@ TEST_CASE("Repair missing sidecars")
 	entry.allTags = QStringList { "secondtag" };
 	REQUIRE(profile->metadataDatabase()->save(entry));
 
+	// The sibling may be missing from the MD5 list or appear after the scan.
+	const QString sibling = dir.filePath("images/subfolder/example.file.jpg");
+	REQUIRE(QFile(sibling).open(QFile::WriteOnly));
+	if (omitExtension) {
+		REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
+		REQUIRE_FALSE(QFile::exists(sidecar));
+		REQUIRE(QFile::remove(sibling));
+	}
 	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Repaired);
 	QFile xmp(sidecar);
 	REQUIRE(xmp.open(QFile::ReadOnly));

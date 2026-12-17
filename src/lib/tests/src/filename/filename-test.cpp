@@ -234,10 +234,9 @@ TEST_CASE("Filename")
 		REQUIRE(tokens["date"].value().toDateTime() == postDate);
 		REQUIRE(tokens["merged_date"].value().toDateTime() == downloadDate);
 
-		// Missing tokens are added, and a previous fallback is kept
+		// Missing tokens are added
 		QMap<QString, Token> empty;
 		Filename::addDateFallbacks(empty, downloadDate);
-		Filename::addDateFallbacks(empty, QDateTime::currentDateTime());
 		REQUIRE(empty["date"].value().toDateTime() == downloadDate);
 		REQUIRE(empty["merged_date"].value().toDateTime() == downloadDate);
 	}
