@@ -3,11 +3,12 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMenu>
 #include <QMovie>
 #include <QPainter>
-#include <QRandomGenerator>
+#include <QPointer>
 #include <QSettings>
 #include <QtMath>
 #include <QUrl>
@@ -315,48 +316,53 @@ void ImagePreview::contextSaveImageAs()
 {
 	QSettings *settings = m_profile->getSettings();
 
-	Filename format(settings->value("Save/filename").toString());
-	QString tmpPath;
+	const Filename format(settings->value("Save/filename").toString());
+	const QPointer<ImagePreview> preview(this);
 
-	// If we need detailed tags for the filename, we first load them
+	// Connect first because already loaded details can complete synchronously.
 	const int needTags = format.needExactTags(m_image->parentSite(), settings);
 	if (needTags == 2 || (needTags == 1 && m_image->hasUnknownTag())) {
 		QEventLoop loop;
+		connect(m_image.data(), &Image::finishedLoadingTags, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+		connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
 		m_image->loadDetails();
-		connect(m_image.data(), &Image::finishedLoadingTags, &loop, &QEventLoop::quit);
 		loop.exec();
-	}
-
-	// If the MD5 is required for the filename, we first download the image
-	if (format.needTemporaryFile(m_image->tokens(m_profile))) {
-		tmpPath = QDir::temp().absoluteFilePath("grabber-saveAs-" + QString::number(QRandomGenerator::global()->generate(), 16));
-
-		QEventLoop loop;
-		ImageDownloader downloader(m_profile, m_image, { tmpPath }, 1, true, true, this);
-		connect(&downloader, &ImageDownloader::saved, &loop, &QEventLoop::quit);
-		downloader.save();
-		loop.exec();
-	}
-
-	const QStringList filenames = format.path(*m_image, m_profile);
-	const QString filename = filenames.first().section(QDir::separator(), -1);
-	const QString lastDir = settings->value("Viewer/lastDir").toString();
-
-	QString path = QFileDialog::getSaveFileName(m_container, tr("Save image"), QDir::toNativeSeparators(lastDir + "/" + filename), "Images (*.png *.gif *.jpg *.jpeg)");
-	if (!path.isEmpty()) {
-		path = QDir::toNativeSeparators(path);
-		settings->setValue("Viewer/lastDir", path.section(QDir::separator(), 0, -2));
-
-		if (!tmpPath.isEmpty()) {
-			QFile::rename(tmpPath, path);
-		} else {
-			auto *downloader = new ImageDownloader(m_profile, m_image, { path }, 1, true, true, this, true, false, Image::Size::Unknown, true, true);
-			connect(downloader, &ImageDownloader::downloadProgress, this, &ImagePreview::contextSaveImageProgress);
-			m_downloadQueue->add(DownloadQueue::Manual, downloader);
+		if (!preview) {
+			return;
 		}
-	} else if (!tmpPath.isEmpty()) {
-		QFile::remove(tmpPath);
 	}
+
+	const auto chooseDestination = [preview, format]() -> QString {
+		if (!preview) {
+			return {};
+		}
+		const QStringList filenames = format.path(*preview->m_image, preview->m_profile);
+		if (filenames.isEmpty()) {
+			return {};
+		}
+		const QString filename = filenames.first().section(QDir::separator(), -1);
+		QSettings *settings = preview->m_profile->getSettings();
+		const QString lastDir = settings->value("Viewer/lastDir").toString();
+		const QString path = QFileDialog::getSaveFileName(preview->m_container, tr("Save image"), QDir::toNativeSeparators(lastDir + "/" + filename), "Images (*.png *.gif *.jpg *.jpeg)");
+		if (path.isEmpty() || !preview) {
+			return {};
+		}
+		settings->setValue("Viewer/lastDir", QFileInfo(path).path());
+		return QDir::toNativeSeparators(path);
+	};
+
+	ImageDownloader *downloader;
+	if (format.needTemporaryFile(m_image->tokens(m_profile))) {
+		downloader = new ImageDownloader(m_profile, m_image, chooseDestination, m_downloadQueue);
+	} else {
+		const QString path = chooseDestination();
+		if (path.isEmpty()) {
+			return;
+		}
+		downloader = new ImageDownloader(m_profile, m_image, { path }, 1, true, true, m_downloadQueue, true, false, Image::Size::Unknown, true, true);
+	}
+	connect(downloader, &ImageDownloader::downloadProgress, this, &ImagePreview::contextSaveImageProgress);
+	m_downloadQueue->add(DownloadQueue::Manual, downloader);
 }
 
 void ImagePreview::contextSaveImageProgress(const QSharedPointer<Image> &img, qint64 v1, qint64 v2)

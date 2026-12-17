@@ -68,6 +68,17 @@ ImageDownloader::ImageDownloader(Profile *profile, QSharedPointer<Image> img, QS
 	setSize(size);
 }
 
+// Save As may need a download to suggest a name. Force a private download so
+// duplicate handling cannot move or update a registered file before confirmation.
+ImageDownloader::ImageDownloader(Profile *profile, QSharedPointer<Image> img, std::function<QString()> chooseDestination, QObject *parent)
+	: ImageDownloader(profile, std::move(img), QStringList(), 1, true, true, parent, true, true)
+{
+	const QString name = QUuid::createUuid().toString(QUuid::WithoutBraces) + ".tmp";
+	m_temporaryPath = QDir::toNativeSeparators(QDir(profile->tempPath()).filePath(name));
+	m_paths.append(m_temporaryPath);
+	m_chooseDestination = std::move(chooseDestination);
+}
+
 ImageDownloader::~ImageDownloader()
 {
 	if (m_reply != nullptr) {
@@ -150,13 +161,14 @@ void ImageDownloader::save()
 	const int localNeedTags = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const int needTags = qMax(globalNeedTags, localNeedTags);
 	const bool filenameNeedTags = needTags == 2 || (needTags == 1 && m_image->hasUnknownTag());
+	const bool loadSaveTags = filenameNeedTags && (m_chooseDestination || (m_loadTags && m_paths.isEmpty()));
 	const int metadataTagLevel = existingToUpdate ? metadataNeedExactTags(m_profile->getSettings()) : 0;
 	const bool metadataNeedTags = metadataTagLevel == 2 || (metadataTagLevel == 1 && m_image->hasUnknownTag());
 
 	// The database needs the post's tags and date even if no template uses them.
 	const bool databaseNeedsDetails = m_postSave && m_size != Image::Size::Thumbnail
 		&& (existingToUpdate || !destinationsExist || m_force) && m_image->needsMetadataDetails();
-	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || databaseNeedsDetails || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
+	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || databaseNeedsDetails || loadSaveTags;
 	if (!needDetails && !needUgoiraData) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
@@ -776,6 +788,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 
 	const Image::Size size = currentSize();
 
+	const QString previousPath = m_image->savePath(size);
 	m_image->setSavePath(m_temporaryPath, size);
 
 	// Load size if necessary
@@ -814,9 +827,20 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	// If the MD5 was not provided by the website, it must be calculated before the temporary file is moved
 	m_image->md5();
 
+	// Resolve the final path before registration, conversion, commands or metadata.
+	if (m_chooseDestination) {
+		const QString path = m_chooseDestination();
+		if (path.isEmpty()) {
+			QFile::remove(m_temporaryPath);
+			m_image->setSavePath(previousPath, size);
+			return {};
+		}
+		m_paths = QStringList { path };
+	}
+
 	// Some destinations can already exist, when there are several or when the MD5 was not known before downloading the file
 	// They are registered before updating their metadata, as writing it into a file changes its hash
-	if (m_addMd5) {
+	if (m_addMd5 && !m_chooseDestination) {
 		QStringList existingPaths;
 		for (const QString &path : qAsConst(m_paths)) {
 			if (QFile::exists(path)) {
@@ -839,6 +863,9 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	});
 	if (stage) {
 		processExistingFiles(results);
+	}
+	if (m_chooseDestination && !savedNew) {
+		m_image->setSavePath(previousPath, size);
 	}
 	if (m_postSave && (update == MetadataUpdate::Written || savedNew)) {
 		m_image->saveToMetadataDatabase(metadataOk);
