@@ -106,7 +106,7 @@ Note that this does not run commands or write log files again.
 
 If you check "Keep a database of the metadata of all the sources of each file", Grabber will store the tags of every file it saves or updates in a `metadata.sqlite` file in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
 
-Some websites supply tags or a date only on the post details page. Grabber loads those details for the database even if your filename and metadata templates do not use them.
+Some websites supply tags or a date only on the post details page. Grabber loads those details for the database even if your filename and metadata templates do not use them. If the request fails, **Save As** in the viewer can still copy local media. Grabber keeps the previous database record and uses its tags for merged tokens when the search result has none.
 
 If updating existing files is off, Grabber keeps the source record for a successful download even when writing metadata fails. This lets you merge the tags or repair a missing sidecar later. If you turn updates on later, the post counts as already recorded.
 

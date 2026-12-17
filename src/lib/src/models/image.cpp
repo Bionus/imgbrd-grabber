@@ -87,6 +87,7 @@ Image::Image(const Image &other)
 
 	m_extensionRotator = other.m_extensionRotator;
 	m_loadingDetails = other.m_loadingDetails;
+	m_loadedDetails = other.m_loadedDetails;
 }
 
 Image::Image(Profile *profile)
@@ -1225,6 +1226,18 @@ static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabas
 	}
 }
 
+// Save As can copy a local file after the details request failed. Only a
+// successful parse tells us whether an empty tag list is authoritative.
+bool Image::needsMetadataDetails() const
+{
+	if (m_loadedDetails || m_id == 0 || !m_settings->value("Save/MetadataDatabase", false).toBool() || !m_parentSite->detailsApi()) {
+		return false;
+	}
+
+	const QStringList forced = m_parentSite->getApis().first()->forcedTokens();
+	return forced.contains("tags") || forced.contains("*") || (forced.contains("date") && !createdAt().isValid());
+}
+
 /**
  * Store this image's metadata in the metadata database, if enabled.
  */
@@ -1232,7 +1245,7 @@ void Image::saveToMetadataDatabase(bool metadataWritten)
 {
 	// Withhold a new row after a failed write only if an existing-file update
 	// can retry it. Otherwise keep the source data for merging and offline repair.
-	if (!m_settings->value("Save/MetadataDatabase", false).toBool()
+	if (!m_settings->value("Save/MetadataDatabase", false).toBool() || needsMetadataDetails()
 		|| (!metadataWritten && m_settings->value("Save/MetadataUpdateExisting", false).toBool())) {
 		return;
 	}
@@ -1401,7 +1414,14 @@ QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
 					if (!updated.date.isValid()) {
 						updated.date = entry.date;
 					}
-					retainTagTypes(updated, entry, m_tags);
+					// Keep merged tags available to Save As until the source returns
+					// an authoritative list, which can itself be empty.
+					if (updated.allTags.isEmpty() && needsMetadataDetails()) {
+						updated.allTags = entry.allTags;
+						updated.tags = entry.tags;
+					} else {
+						retainTagTypes(updated, entry, m_tags);
+					}
 					ret.append(updated);
 					currentFound = true;
 				} else {
