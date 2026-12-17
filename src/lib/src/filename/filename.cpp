@@ -148,7 +148,7 @@ QList<QMap<QString, Token>> Filename::expandTokens(const QMap<QString, Token> &t
 
 QStringList Filename::path(const Image &img, Profile *profile, const QString &pth, int counter, PathFlags flags) const
 { return path(img.tokens(profile), profile, pth, counter, flags); }
-QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QString folder, int counter, PathFlags flags) const
+QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QString folder, int counter, PathFlags flags, const QDateTime &downloadDate) const
 {
 	if (m_ast->ast() == nullptr) {
 		return QStringList();
@@ -175,12 +175,9 @@ QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QStrin
 			}
 		}
 		if (!filenameOverride.format().isEmpty()) {
-			return filenameOverride.path(tokens, profile, folder, counter, flags & (~PathFlag::ConditionalFilenames));
+			return filenameOverride.path(tokens, profile, folder, counter, flags & (~PathFlag::ConditionalFilenames), downloadDate);
 		}
 	}
-
-	// Posts without a date use the download date (after the conditions, as filters such as "age:" need the actual post date)
-	addDateFallbacks(tokens, QDateTime::currentDateTime());
 
 	QStringList fns;
 
@@ -191,8 +188,12 @@ QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QStrin
 	// Expand tokens into multiple filenames
 	QList<QMap<QString, Token>> replacesList = expandTokens(tokens, settings);
 
+	const QDateTime fallback = downloadDate.isValid() ? downloadDate : QDateTime::currentDateTime();
 	for (const auto &replaces : replacesList) {
-		FilenameExecutionVisitor executionVisitor(replaces, settings);
+		// Inline conditions, like conditional filename rules, need the actual post dates.
+		auto output = replaces;
+		addDateFallbacks(output, fallback);
+		FilenameExecutionVisitor executionVisitor(output, settings, &replaces);
 		executionVisitor.setEscapeMethod(m_escapeMethod);
 		executionVisitor.setKeepInvalidTokens(flags.testFlag(PathFlag::KeepInvalidTokens));
 		// TODO(Bionus): PathFlag::ExpandConditionals

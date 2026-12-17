@@ -1540,7 +1540,7 @@
                 <bool>false</bool>
                </property>
                <property name="toolTip">
-                <string>When a file already exists, update its metadata instead of skipping it, without downloading it again. Each file is updated once for each website it is found on.</string>
+                <string>Update existing files without downloading them again. Grabber updates each file once per post ID on each website.</string>
                </property>
                <property name="text">
                 <string>Update the metadata of existing files</string>
@@ -1573,7 +1573,7 @@
                 <bool>false</bool>
                </property>
                <property name="toolTip">
-                <string>Also update again the metadata of files already fetched from the current website, while their post is younger than the given number of days. Tags usually change shortly after a post is uploaded.</string>
+                <string>Refresh previously recorded posts while they are younger than the selected number of days. Tags usually change shortly after a post is uploaded.</string>
                </property>
                <property name="text">
                 <string>Also refresh posts younger than</string>

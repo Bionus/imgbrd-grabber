@@ -19,6 +19,7 @@
 #include "models/image.h"
 #include "models/metadata-database/metadata-database.h"
 #include "models/profile.h"
+#include "models/sidecar-repair.h"
 #include "models/site.h"
 #include "models/source.h"
 #include "network/network-reply.h"
@@ -375,8 +376,18 @@ void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 		return;
 	}
 
+	QSettings *settings = m_profile->getSettings();
+	const bool omitExtension = settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+		&& settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("no")
+		&& !getMetadataExiftool(settings).isEmpty();
+	const auto extensions = settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 	bool ok = true;
 	for (const QString &path : toUpdate) {
+		if (omitExtension && (extensions.isEmpty() || extensions.contains(QFileInfo(path).suffix())) && hasSharedSidecar(path, extensions)) {
+			log(QStringLiteral("Skipping metadata update for `%1` because another file uses the same sidecar").arg(path), Logger::Warning);
+			ok = false;
+			continue;
+		}
 		const QString sidecar = m_image->onlySidecarPath(path);
 		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
 			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
@@ -834,13 +845,19 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 		QFile::remove(m_temporaryPath);
 		return result;
 	}
-	const QString processedName = QFileInfo(m_image->processFile(workPath, firstTarget.filePath())).fileName();
+	const auto processed = m_image->processFile(workPath, firstTarget.filePath());
+	const QString processedName = QFileInfo(processed.path).fileName();
 	const bool renamed = processedName != firstTarget.fileName();
 
 	// Every file produced by the processing (converted file, sidecar files...) shares the base name of the original file
 	const QString baseName = firstTarget.completeBaseName();
 	QStringList workFiles = QDir(workDir.path()).entryList(QDir::Files | QDir::Hidden);
 	workFiles.removeIf([](const QString &name) { return name.endsWith("_exiftool_tmp"); });
+	// Publish the main file first. If it loses a race, leave the other file's sidecar alone.
+	if (!workFiles.removeOne(processedName)) {
+		return result;
+	}
+	workFiles.prepend(processedName);
 
 	QString firstMainPath;
 	for (int t = 0; t < targets.count(); ++t) {
@@ -873,7 +890,8 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			const QString linkSuffix;
 		#endif
 		const QString mainDest = destination(processedName);
-		if ((t > 0 || !renamed) && (QFile::exists(mainDest) || QFile::exists(mainDest + linkSuffix))) {
+		const bool replaceMain = t == 0 && renamed && processed.overwrite;
+		if (!replaceMain && (QFile::exists(mainDest) || QFile::exists(mainDest + linkSuffix))) {
 			log(QStringLiteral("File already exists: `%1`").arg(QFile::exists(mainDest) ? mainDest : mainDest + linkSuffix), Logger::Info);
 			result[index] = { mainDest, size, Image::SaveResult::AlreadyExistsDisk };
 			continue;
@@ -885,9 +903,13 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			const QString dest = destination(name);
 			const bool isMain = name == processedName;
 
-			// Remaining conflicts are processed files allowed to overwrite existing ones, or outdated sidecar files
-			if (QFile::exists(dest + (isMain ? linkSuffix : "")) && !QFile::remove(dest + (isMain ? linkSuffix : ""))) {
+			// Never remove a late arrival when overwrite is disabled, including a retained original.
+			const bool replace = isMain ? replaceMain : name.endsWith(".xmp");
+			if (replace && QFile::exists(dest) && !QFile::remove(dest)) {
 				log(QStringLiteral("Could not overwrite existing file `%1`").arg(dest), Logger::Error);
+				if (isMain) {
+					break;
+				}
 				continue;
 			}
 
@@ -899,6 +921,9 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			}
 			if (!ok) {
 				log(QStringLiteral("Error saving `%1` to `%2`").arg(source, dest), Logger::Error);
+				if (isMain) {
+					break;
+				}
 			} else if (isMain) {
 				mainPath = dest;
 			}

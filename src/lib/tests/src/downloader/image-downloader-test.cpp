@@ -660,7 +660,7 @@ TEST_CASE("ImageDownloader")
 			QFile::remove(duplicate + ".xmp");
 		}
 
-		SECTION("Without refresh, posts are only updated once per website")
+		SECTION("Skip loading details for a previously recorded post when refresh is off")
 		{
 			const bool alreadyFetched = GENERATE(false, true);
 			CAPTURE(alreadyFetched);
@@ -757,6 +757,28 @@ TEST_CASE("ImageDownloader")
 			}
 
 			REQUIRE(QFile::remove(dest));
+		}
+
+		SECTION("A failed embedded write stays eligible when both outputs are required")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			const QString mode = GENERATE(QString("both"), QString("on_error"));
+			settings->setValue("Save/MetadataExiftoolSidecar", mode);
+			settings->setValue("Save/MetadataExiftool/1/value", "%id%");
+			auto img = createImage(profile, site);
+			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/invalid.jpg");
+			QFile media(dest);
+			REQUIRE(media.open(QFile::WriteOnly));
+			REQUIRE(media.write("invalid") == 7);
+			media.close();
+			profile->addMd5(img->md5(), dest);
+
+			ImageDownloader downloader(profile, img, QStringList { dest }, 1, false, false, nullptr, false);
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+			REQUIRE(QFile::remove(dest + ".xmp"));
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty() == (mode == "both"));
 		}
 
 		SECTION("Writes metadata in the temporary directory when one is set")
@@ -923,7 +945,7 @@ TEST_CASE("ImageDownloader")
 			QFile::remove(sidecar);
 		}
 
-		SECTION("New websites are always updated once, then only refreshed while recent")
+		SECTION("New posts are always updated once, then only refreshed while recent")
 		{
 			// Not fetched yet from this website: always updated, even if old
 			// Already fetched: only updated again if refreshing is enabled and the post is recent
