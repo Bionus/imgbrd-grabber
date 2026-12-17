@@ -26,4 +26,12 @@ TEST_CASE("Zip")
 		REQUIRE(QFile::exists("tests/resources/unzip-dir/1x1.png"));
 		REQUIRE(QFile::exists("tests/resources/unzip-dir/200x200.png"));
 	}
+
+	SECTION("Ugoira ZIPs must contain only top-level files")
+	{
+		const QString filePath = "tests/resources/test.zip";
+		REQUIRE(createZip(filePath, {{ "tests/resources/image_1x1.png", "frames/000000.png" }}));
+		REQUIRE_FALSE(unzipFile(filePath, "tests/resources/unzip-dir", true));
+		REQUIRE_FALSE(QFile::exists("tests/resources/unzip-dir/frames/000000.png"));
+	}
 }

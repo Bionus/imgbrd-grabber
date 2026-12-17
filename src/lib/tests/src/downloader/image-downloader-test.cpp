@@ -1,7 +1,11 @@
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QImage>
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include "custom-network-access-manager.h"
 #include "downloader/image-downloader.h"
 #include "models/filtering/blacklist.h"
@@ -10,6 +14,7 @@
 #include "models/profile.h"
 #include "models/site.h"
 #include "models/source.h"
+#include "utils/zip.h"
 #include "catch.h"
 #include "source-helpers.h"
 
@@ -96,6 +101,95 @@ TEST_CASE("ImageDownloader")
 		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/out.jpg"), Image::Size::Full, Image::SaveResult::Saved });
 
 		assertDownload(profile, img, &downloader, expected, true);
+	}
+
+	SECTION("Ugoira conversion alone does not require the HTML post")
+	{
+		profile->getSettings()->setValue("Save/ConvertUgoira", true);
+		QMap<QString, QString> details {
+			{ "id", "7331" },
+			{ "file_url", "https://test.com/img/animation.zip" },
+			{ "page_url", "/unavailable" },
+		};
+		auto img = ImageFactory::build(site, details, profile);
+		REQUIRE(site->detailsApi() != nullptr);
+
+		// Reuse a local file and skip post-processing to test the request without running FFmpeg.
+		img->setSavePath("tests/resources/image_1x1.png");
+		const QString path = QDir::toNativeSeparators("tests/resources/tmp/out.zip");
+		ImageDownloader downloader(profile, img, QStringList { path }, 1, false, false, nullptr, false, false, Image::Size::Full, false);
+		assertDownload(profile, img, &downloader, {{ path, Image::Size::Full, Image::SaveResult::Saved }}, true);
+		REQUIRE(img->ugoiraFrameInformation().size() == 2);
+	}
+
+	SECTION("Existing ugoira ZIP")
+	{
+		auto *settings = profile->getSettings();
+		settings->setValue("Save/ConvertUgoira", true);
+		settings->setValue("Save/ConvertUgoiraDeleteOriginal", true);
+		settings->setValue("Save/ConvertUgoiraOverwrite", true);
+		settings->setValue("Save/ConvertUgoiraFormat", "apng");
+		settings->setValue("Save/md5DuplicatesSameDir", "ignore");
+		const QString zip = QDir::toNativeSeparators(dir.filePath("out.zip"));
+		const QString target = QDir::toNativeSeparators(dir.filePath("out.apng"));
+		REQUIRE(QFile::copy("tests/resources/image_1x1.png", zip));
+		QMap<QString, QString> details {
+			{ "id", "7331" },
+			{ "file_url", "https://test.com/img/animation.zip" },
+			{ "md5", "956ddde86fb5ce85218b21e2f49e5c50" },
+		};
+		auto img = ImageFactory::build(site, details, profile);
+		profile->addMd5(img->md5(), zip);
+		QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
+		ImageDownloader downloader(profile, img, QStringList { zip }, 1, true, false);
+
+		SECTION("Retry an existing target only when both overwrite and delete are enabled")
+		{
+			const bool overwrite = GENERATE(false, true);
+			const bool removeZip = GENERATE(false, true);
+			CAPTURE(overwrite, removeZip);
+			settings->setValue("Save/ConvertUgoiraOverwrite", overwrite);
+			settings->setValue("Save/ConvertUgoiraDeleteOriginal", removeZip);
+			const QByteArray previous = "previous output";
+			QFile output(target);
+			REQUIRE(output.open(QFile::WriteOnly));
+			REQUIRE(output.write(previous) == previous.size());
+			output.close();
+
+			// The invalid ZIP fails extraction if a retry is attempted. Both files must survive.
+			const bool retry = overwrite && removeZip;
+			const auto expected = retry ? Image::SaveResult::Error : Image::SaveResult::AlreadyExistsDisk;
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, expected }}, true, false, false, false);
+			REQUIRE(detailsSpy.count() == (retry ? 1 : 0));
+			REQUIRE(output.open(QFile::ReadOnly));
+			REQUIRE(output.readAll() == previous);
+		}
+
+		SECTION("Skip when conversion is disabled")
+		{
+			settings->setValue("Save/ConvertUgoira", false);
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
+			REQUIRE(detailsSpy.isEmpty());
+		}
+
+		SECTION("Never convert a different file under a registered filename")
+		{
+			REQUIRE(QFile::remove(zip));
+			REQUIRE(QFile::copy("tests/resources/image_200x200.png", zip));
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, Image::SaveResult::Error }}, true, false, false, false);
+			REQUIRE_FALSE(QFile::exists(target));
+		}
+
+		SECTION("Keep the ZIP on metadata or conversion failure")
+		{
+			CustomNetworkAccessManager::NextFiles.enqueue("404");
+			assertDownload(profile, img, &downloader, {{ "", Image::Size::Full, Image::SaveResult::DetailsLoadError }}, false);
+			REQUIRE(QFile::exists(zip));
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, Image::SaveResult::Error }}, true, false, false, false);
+			REQUIRE(img->ugoiraFrameInformation().size() == 2);
+			REQUIRE_FALSE(QFile::exists(target));
+			REQUIRE(profile->md5Exists(img->md5()).contains(zip));
+		}
 	}
 
 	SECTION("SuccessLoadTags")
@@ -503,5 +597,96 @@ TEST_CASE("ImageDownloader")
 		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/out.png"), Image::Size::Full, Image::SaveResult::Saved });
 
 		assertDownload(profile, img, &downloader, expected, true);
+	}
+}
+
+
+// Requires FFmpeg with the ugoira encoders and FFprobe.
+TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
+{
+	const QString format = GENERATE(QString("gif"), QString("webm"), QString("apng"), QString("webp"), QString("mkv"));
+	enum class Mode { KeepZip, DeleteZip, ReplaceOutput };
+	const auto mode = GENERATE(Mode::KeepZip, Mode::DeleteZip, Mode::ReplaceOutput);
+	const bool removeZip = mode != Mode::KeepZip;
+	const bool replace = mode == Mode::ReplaceOutput;
+	CAPTURE(format, removeZip, replace);
+	setupSource("Danbooru (2.0)");
+	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
+	const QScopedPointer<Profile> profile(makeProfile());
+	auto *settings = profile->getSettings();
+	settings->setValue("source_1", "json");
+	settings->setValue("source_2", "xml");
+	settings->setValue("Save/ConvertUgoira", true);
+	settings->setValue("Save/ConvertUgoiraFormat", format);
+	settings->setValue("Save/ConvertUgoiraDeleteOriginal", removeZip);
+	settings->setValue("Save/ConvertUgoiraOverwrite", replace);
+	settings->setValue("Save/md5DuplicatesSameDir", "ignore");
+	Site *site = profile->getSites().value("danbooru.donmai.us");
+	REQUIRE(site != nullptr);
+	site->loadConfig();
+	REQUIRE(site->detailsApi() == nullptr);
+
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	QImage frame(32, 32, QImage::Format_RGB32);
+	frame.fill(Qt::red);
+	REQUIRE(frame.save(dir.filePath("red.png")));
+	frame.fill(Qt::blue);
+	REQUIRE(frame.save(dir.filePath("blue.png")));
+	const QString zip = QDir::toNativeSeparators(dir.filePath("out.7331.zip"));
+	const QString target = QDir::toNativeSeparators(dir.filePath("out.7331." + format));
+	// A conversion to a different format must not suppress the selected one.
+	const QString other = dir.filePath(format == "webp" ? "out.7331.gif" : "out.7331.webp");
+	REQUIRE(QFile::copy(dir.filePath("red.png"), other));
+	if (replace) {
+		REQUIRE(QFile::copy(dir.filePath("blue.png"), target));
+	}
+	REQUIRE(createZip(zip, {{ dir.filePath("red.png"), "000000.png" }, { dir.filePath("blue.png"), "000001.png" }}));
+	QFile file(zip);
+	REQUIRE(file.open(QFile::ReadOnly));
+	const QString md5 = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Md5).toHex();
+	file.close();
+
+	QMap<QString, QString> details {
+		{ "id", "7331" },
+		{ "file_url", "https://test.com/img/animation.zip" },
+		{ "md5", md5 },
+	};
+	auto img = ImageFactory::build(site, details, profile.data());
+	if (removeZip) {
+		profile->addMd5(md5, zip);
+	}
+	// Neither timestamp is on the default 40 ms grid. GIF must round the
+	// cumulative 185 ms to 190 ms, including the final frame.
+	QFile metadata(dir.filePath("timings.json"));
+	REQUIRE(metadata.open(QFile::WriteOnly));
+	REQUIRE(metadata.write(R"({"media_metadata":{"metadata":{"Ugoira:FrameDelays":[73,112]}}})") > 0);
+	metadata.close();
+	CustomNetworkAccessManager::NextFiles.enqueue(metadata.fileName());
+	ImageDownloader downloader(profile.data(), img, "out.%id%.%ext%", dir.path(), 1, true, false);
+	assertDownload(profile.data(), img, &downloader, {{ target, Image::Size::Full, Image::SaveResult::Saved }}, true, false, false, false);
+	REQUIRE(img->savePath() == target);
+	REQUIRE(QFile::exists(other));
+	REQUIRE(QFile::exists(zip) == !removeZip);
+	REQUIRE(profile->md5Exists(md5).contains(target));
+	REQUIRE_FALSE(profile->md5Exists(md5).contains(zip));
+
+	if (format == "webp") {
+		QFile webp(target);
+		REQUIRE(webp.open(QFile::ReadOnly));
+		const QByteArray bytes = webp.readAll();
+		const auto first = bytes.indexOf("ANMF");
+		const auto last = bytes.lastIndexOf("ANMF");
+		REQUIRE(first > 0);
+		REQUIRE(last > first);
+		REQUIRE(bytes.mid(first + 20, 3) == QByteArray::fromHex("490000"));
+		REQUIRE(bytes.mid(last + 20, 3) == QByteArray::fromHex("700000"));
+	} else {
+		QProcess probe;
+		probe.start("ffprobe", { "-v", "error", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", target });
+		REQUIRE(probe.waitForFinished());
+		REQUIRE(probe.exitCode() == 0);
+		const QByteArray expected = format == "gif" ? "0.000000,0.070000\n0.070000,0.120000" : "0.000000,0.073000\n0.073000,0.112000";
+		REQUIRE(probe.readAllStandardOutput().replace("\r", "").trimmed() == expected);
 	}
 }

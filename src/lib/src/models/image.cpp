@@ -465,8 +465,8 @@ void Image::loadDetails(bool rateLimit)
 		return;
 	}
 
-	if (m_loadedDetails || m_pageUrl.isEmpty()) {
-		emit finishedLoadingTags(LoadTagsResult::Ok);
+	if (m_loadedDetails || m_pageUrl.isEmpty() || m_parentSite->detailsApi() == nullptr) {
+		loadUgoiraDetails();
 		return;
 	}
 
@@ -593,44 +593,58 @@ void Image::parseDetails()
 
 	refreshTokens();
 
-	// If we load the details for an ugoira file that we will want to convert later, load the ugoira metadata as well
-	if (extension() == QStringLiteral("zip") && m_settings->value("Save/ConvertUgoira", false).toBool()) {
-		auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
-		if (endpoint != nullptr) {
-			const QString ugoiraDetailsUrl = endpoint->url(m_identity, 1, 1, {}, m_parentSite).url;
-
-			log(QStringLiteral("Loading image ugoira details from `%1`").arg(ugoiraDetailsUrl), Logger::Info);
-			auto *reply = m_parentSite->get(ugoiraDetailsUrl, Site::QueryType::Details);
-			reply->setParent(this);
-
-			connect(reply, &NetworkReply::finished, this, &Image::parseUgoiraDetails);
-			return;
-		}
+	loadUgoiraDetails();
+}
+void Image::loadUgoiraDetails()
+{
+	if (m_loadingDetails) {
+		return;
 	}
 
-	emit finishedLoadingTags(LoadTagsResult::Ok);
+	if (extension() != QStringLiteral("zip") || !m_settings->value("Save/ConvertUgoira", false).toBool() || !ugoiraFrameInformation().isEmpty()) {
+		emit finishedLoadingTags(LoadTagsResult::Ok);
+		return;
+	}
+
+	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	if (endpoint == nullptr) {
+		emit finishedLoadingTags(LoadTagsResult::Ok);
+		return;
+	}
+
+	const QUrl url = endpoint->url(identity(true), 1, 1, {}, m_parentSite).url;
+	log(QStringLiteral("Loading image ugoira details from `%1`").arg(url.toString(QUrl::RemoveQuery)), Logger::Info);
+	m_loadDetails = m_parentSite->get(url, Site::QueryType::Details);
+	m_loadDetails->setParent(this);
+	m_loadingDetails = true;
+	connect(m_loadDetails, &NetworkReply::finished, this, &Image::parseUgoiraDetails);
 }
 void Image::parseUgoiraDetails()
 {
-	auto *reply = qobject_cast<NetworkReply*>(sender());
-	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	auto *reply = m_loadDetails;
+	m_loadDetails = nullptr;
+	m_loadingDetails = false;
+	reply->deleteLater();
 
 	// Handle network errors
 	if (reply->error()) {
 		if (reply->error() != NetworkReply::NetworkError::OperationCanceledError) {
-			log(QStringLiteral("Loading ugoira details error for '%1': %2").arg(reply->url().toString(), reply->errorString()), Logger::Error);
+			log(QStringLiteral("Loading ugoira details error for '%1': %2").arg(reply->url().toString(QUrl::RemoveQuery), reply->errorString()), Logger::Error);
 		}
-		reply->deleteLater();
 		emit finishedLoadingTags(LoadTagsResult::NetworkError);
 		return;
 	}
 
 	// Parse the metadata
+	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	if (endpoint == nullptr) {
+		emit finishedLoadingTags(LoadTagsResult::Error);
+		return;
+	}
 	const QString source = QString::fromUtf8(reply->readAll());
 	const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 	m_data["ugoira_metadata"] = endpoint->parseAny(source, statusCode);
 
-	reply->deleteLater();
 	emit finishedLoadingTags(LoadTagsResult::Ok);
 }
 
