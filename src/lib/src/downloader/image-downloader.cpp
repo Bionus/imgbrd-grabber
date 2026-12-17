@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSize>
 #include <QTemporaryDir>
@@ -104,7 +105,7 @@ void ImageDownloader::save()
 	const QStringList paths = m_paths.isEmpty() ? m_image->paths(m_filename, m_path, m_count) : m_paths;
 	const QString md5Path = !filenameNeedExactTags && !paths.isEmpty() ? paths.first() : QString();
 
-	// Existing destinations can still need frame timings for a missing ugoira output.
+	// Existing destinations can still need frame timings for a ugoira retry.
 	const bool blacklistNeedTags = m_blacklist != nullptr && !m_blacklist->isEmpty() && m_image->tags().isEmpty();
 	const bool existing = !m_force && !blacklistNeedTags && !filenameNeedExactTags && !m_filename.needTemporaryFile(m_image->tokens(m_profile)) && !paths.isEmpty()
 		&& std::all_of(paths.constBegin(), paths.constEnd(), [](const QString &path) { return QFile::exists(path); });
@@ -431,14 +432,25 @@ void ImageDownloader::success()
 	emit saved(m_image, afterTemporarySave(Image::SaveResult::Saved));
 }
 
+static bool canReplaceUgoiraOutput(const QSettings *settings)
+{
+	// A retained ZIP alongside its output should not trigger conversion on every save.
+	return settings->value("Save/ConvertUgoiraOverwrite", true).toBool()
+		&& settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
+}
+
 bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 {
 	if (!m_postSave || m_force || currentSize() != Image::Size::Full || getExtension(path) != QStringLiteral("zip") || m_image->extension() != QStringLiteral("zip")) {
 		return false;
 	}
 	const auto *settings = m_profile->getSettings();
+	if (!settings->value("Save/ConvertUgoira", false).toBool() || !QFileInfo(path).isFile()) {
+		return false;
+	}
 	const QString format = settings->value("Save/ConvertUgoiraFormat", "gif").toString();
-	return settings->value("Save/ConvertUgoira", false).toBool() && QFileInfo(path).isFile() && !QFile::exists(setExtension(path, format));
+	const QFileInfo target(setExtension(path, format));
+	return !target.exists() || (canReplaceUgoiraOutput(settings) && target.isFile() && !target.isSymLink());
 }
 
 void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results)
@@ -459,6 +471,28 @@ void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results)
 	}
 }
 
+static bool saveUgoiraOutput(const QString &converted, const QString &target, bool replace)
+{
+	if (!replace) {
+		return QFile::rename(converted, target);
+	}
+
+	// Keep the previous output intact until the entire replacement is on the
+	// destination filesystem, even when the conversion ran on another drive.
+	QFile source(converted);
+	QSaveFile output(target);
+	if (!source.open(QIODevice::ReadOnly) || source.size() == 0 || !output.open(QIODevice::WriteOnly)) {
+		return false;
+	}
+	while (!source.atEnd()) {
+		const QByteArray chunk = source.read(1024 * 1024);
+		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
+			return false;
+		}
+	}
+	return output.pos() == source.size() && output.commit();
+}
+
 ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 {
 	const ImageSaveResult error { path, currentSize(), Image::SaveResult::Error };
@@ -470,13 +504,14 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 	const auto *settings = m_profile->getSettings();
 	const QString format = settings->value("Save/ConvertUgoiraFormat", "gif").toString();
 	const QString target = setExtension(path, format);
+	const bool replace = canReplaceUgoiraOutput(settings) && QFile::exists(target);
 	const QFileInfo original(path);
 	const auto modified = original.lastModified();
 	const auto size = original.size();
 	const QString md5 = m_image->md5();
 
-	// Work on a private copy. A matching filename (even a registered one) can
-	// point to a different file, and the final destination must never be overwritten.
+	// Verify a private copy before converting. Even a registered filename can
+	// point to a different ZIP.
 	QTemporaryDir temp(QDir(m_profile->tempPath()).filePath("ugoira-XXXXXX"));
 	const QString zip = temp.filePath("input.zip");
 	if (!temp.isValid() || !QFile::copy(path, zip)) {
@@ -495,7 +530,7 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 	if (converted == zip) {
 		return error;
 	}
-	if (!QFile::rename(converted, target)) {
+	if (!saveUgoiraOutput(converted, target, replace)) {
 		log(QStringLiteral("Could not save converted ugoira to `%1`").arg(target), Logger::Error);
 		return error;
 	}
