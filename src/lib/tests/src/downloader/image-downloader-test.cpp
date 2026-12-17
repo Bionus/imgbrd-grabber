@@ -86,6 +86,7 @@ TEST_CASE("The metadata database requests tags supplied only by the details endp
 	const QScopedPointer<Profile> profile(makeProfile());
 	Site *site = profile->getSites().value("anime-pictures.net");
 	REQUIRE(site != nullptr);
+	site->setAutoLogin(false); // The queued responses are for the details endpoint.
 	QSettings *settings = profile->getSettings();
 	settings->setValue("Save/MetadataDatabase", true);
 	settings->setValue("Save/MetadataUpdateExisting", true);
@@ -249,6 +250,48 @@ TEST_CASE("ImageDownloader")
 		CustomNetworkAccessManager::NextFiles.append("500");
 
 		assertDownload(profile, img, &downloader, expected, false);
+	}
+
+	SECTION("Save As resolves the destination before recording a downloaded MD5")
+	{
+		enum class Choice
+		{
+			Cancel,
+			Blocked,
+			Save,
+		};
+		const auto choice = GENERATE(Choice::Cancel, Choice::Blocked, Choice::Save);
+		const bool save = choice == Choice::Save;
+		QTemporaryDir dir;
+		REQUIRE(dir.isValid());
+		profile->getSettings()->setValue("Save/MetadataDatabase", true);
+		profile->getSettings()->setValue("tempPathOverride", dir.path());
+		auto img = createImage(profile, site, true);
+		// A file in place of the parent directory makes publication fail.
+		if (choice == Choice::Blocked) {
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dir.filePath("blocked")));
+		}
+		const QString dest = QDir::toNativeSeparators(dir.filePath(choice == Choice::Blocked ? "blocked/chosen.jpg" : "chosen.jpg"));
+		QString temporary, md5;
+		int records = -1;
+		ImageDownloader downloader(profile, img, [&]() {
+			temporary = img->savePath();
+			md5 = img->md5();
+			records = profile->metadataDatabase()->count();
+			return choice == Choice::Cancel ? QString() : dest;
+		}, nullptr);
+
+		QList<ImageSaveResult> expected;
+		if (choice != Choice::Cancel) {
+			expected.append({ dest, Image::Size::Full, save ? Image::SaveResult::Saved : Image::SaveResult::Error });
+		}
+		assertDownload(profile, img, &downloader, expected, save, false, false, false);
+		REQUIRE_FALSE(md5.isEmpty());
+		REQUIRE(records == 0);
+		REQUIRE_FALSE(QFile::exists(temporary));
+		REQUIRE(img->savePath() == (save ? dest : QString()));
+		REQUIRE(profile->metadataDatabase()->count() == (save ? 1 : 0));
+		REQUIRE(profile->md5Exists(md5) == (save ? QStringList(dest) : QStringList()));
 	}
 
 	SECTION("OriginalMd5")
