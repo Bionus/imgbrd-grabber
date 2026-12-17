@@ -131,7 +131,7 @@ void ImageDownloader::save()
 	const QPair<QString, QString> md5Result = m_profile->md5Action(m_image->md5(), md5Path);
 	const QString &md5action = md5Result.first;
 	const bool updateDuplicate = md5action == "ignore" && QFile::exists(md5Result.second) && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
-	if (md5action == "ignore" && !m_force && !updateDuplicate) {
+	if (md5action == "ignore" && !m_force && !updateDestinations && !updateDuplicate) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
 	}
@@ -368,12 +368,12 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 /**
  * Update the metadata of the given existing files, if enabled in the settings or if their sidecar file is missing.
  */
-void ImageDownloader::updateExistingMetadata(const QStringList &paths)
+ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QStringList &paths)
 {
 	bool sidecarOnly = false;
 	const QStringList toUpdate = metadataToUpdate(paths, &sidecarOnly);
 	if (toUpdate.isEmpty()) {
-		return;
+		return MetadataUpdate::Skipped;
 	}
 
 	QSettings *settings = m_profile->getSettings();
@@ -398,13 +398,7 @@ void ImageDownloader::updateExistingMetadata(const QStringList &paths)
 		}
 	}
 
-	// Only consider this post as fetched once all its files are updated, to try again next time otherwise
-	// Missing sidecar files are always repaired, no matter if the post was already fetched or not
-	if (ok) {
-		m_image->saveToMetadataDatabase();
-	} else if (!sidecarOnly) {
-		m_metadataUpdateFailed = true;
-	}
+	return ok ? MetadataUpdate::Written : MetadataUpdate::Failed;
 }
 
 void ImageDownloader::abort()
@@ -487,8 +481,8 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 			if (m_addMd5) {
 				registerExistingFiles(m_profile, m_image->md5(), m_paths);
 			}
-			if (!detailsFailed) {
-				updateExistingMetadata(m_paths);
+			if (!detailsFailed && updateExistingMetadata(m_paths) == MetadataUpdate::Written) {
+				m_image->saveToMetadataDatabase();
 			}
 			emit saved(m_image, makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk));
 			return;
@@ -502,8 +496,9 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 
 		// If we don't need any loading, we can return already
 		Image::SaveResult res = m_image->preSave(m_temporaryPath, m_size, m_paths.first());
-		if (res == Image::SaveResult::AlreadyExistsMd5 && !detailsFailed) {
-			updateExistingMetadata(m_profile->md5Exists(m_image->md5()));
+		if (res == Image::SaveResult::AlreadyExistsMd5 && !detailsFailed
+			&& updateExistingMetadata(m_profile->md5Exists(m_image->md5())) == MetadataUpdate::Written) {
+			m_image->saveToMetadataDatabase();
 		}
 		if (res != Image::SaveResult::NotLoaded && (res != Image::SaveResult::AlreadyExistsDeletedMd5 || !m_forceExisting)) {
 			QList<ImageSaveResult> preResult {{ m_paths.first(), m_size, res }};
@@ -664,7 +659,6 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 {
 	QSettings *settings = m_profile->getSettings();
 
-	const QString multipleFiles = settings->value("Save/multiple_files", "copy").toString();
 	const Image::Size size = currentSize();
 
 	m_image->setSavePath(m_temporaryPath, size);
@@ -719,14 +713,25 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		}
 	}
 
-	// This must be done first, as saving the new files also marks this post as fetched
-	updateExistingMetadata(m_paths);
-
-	// New files are processed in the temporary directory, so that no temporary file is ever created at their destination
-	if (useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied)) {
-		return processAndMove(saveResult);
+	// A single database entry covers all destinations, including existing copies.
+	// Record a new post only after all of its metadata writes have succeeded.
+	const MetadataUpdate update = updateExistingMetadata(m_paths);
+	bool metadataOk = update != MetadataUpdate::Failed;
+	const bool stage = useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied);
+	const auto results = stage ? processAndMove(saveResult, metadataOk) : moveAndProcess(saveResult, metadataOk);
+	const bool savedNew = std::any_of(results.constBegin(), results.constEnd(), [saveResult](const ImageSaveResult &file) {
+		return file.result == saveResult;
+	});
+	if (m_postSave && metadataOk && (update == MetadataUpdate::Written || savedNew)) {
+		m_image->saveToMetadataDatabase();
 	}
+	return results;
+}
 
+QList<ImageSaveResult> ImageDownloader::moveAndProcess(Image::SaveResult saveResult, bool &metadataOk)
+{
+	const QString multipleFiles = m_profile->getSettings()->value("Save/multiple_files", "copy").toString();
+	const Image::Size size = currentSize();
 	QString suffix;
 	#ifdef Q_OS_WIN
 		if (saveResult == Image::SaveResult::Shortcut) {
@@ -783,10 +788,9 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		}
 
 		if (m_postSave) {
-			path = m_image->postSave(path, size, saveResult, m_addMd5, m_startCommands, m_count);
-			if (!m_metadataUpdateFailed) {
-				m_image->saveToMetadataDatabase();
-			}
+			const auto processed = m_image->postSave(path, size, saveResult, m_addMd5, m_startCommands, m_count);
+			path = processed.path;
+			metadataOk = metadataOk && processed.metadataWritten;
 		}
 		result.append({ path, size, saveResult });
 	}
@@ -813,7 +817,7 @@ bool ImageDownloader::useTemporaryDirectory() const
  * Process the temporary file (conversions, metadata, sidecar files...) in a work directory inside the temporary
  * directory, then move the resulting files to each destination.
  */
-QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveResult)
+QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveResult, bool &metadataOk)
 {
 	const QString multipleFiles = m_profile->getSettings()->value("Save/multiple_files", "copy").toString();
 	const Image::Size size = currentSize();
@@ -846,6 +850,7 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 		return result;
 	}
 	const auto processed = m_image->processFile(workPath, firstTarget.filePath());
+	metadataOk = metadataOk && processed.metadataWritten;
 	const QString processedName = QFileInfo(processed.path).fileName();
 	const bool renamed = processedName != firstTarget.fileName();
 
@@ -904,12 +909,14 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			const bool isMain = name == processedName;
 
 			// Never remove a late arrival when overwrite is disabled, including a retained original.
-			const bool replace = isMain ? replaceMain : name.endsWith(".xmp");
-			if (replace && QFile::exists(dest) && !QFile::remove(dest)) {
+			const bool isSidecar = !isMain && name.endsWith(".xmp");
+			const bool replace = (isMain ? replaceMain : isSidecar) && QFile::exists(dest);
+			if (replace && !QFile::remove(dest)) {
 				log(QStringLiteral("Could not overwrite existing file `%1`").arg(dest), Logger::Error);
 				if (isMain) {
 					break;
 				}
+				metadataOk = false;
 				continue;
 			}
 
@@ -917,12 +924,18 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			if (isMain && link) {
 				ok = QFile::link(firstMainPath, dest + linkSuffix);
 			} else {
-				ok = last ? QFile(source).rename(dest) : QFile::copy(source, dest);
+				ok = last && workDir.autoRemove() ? QFile(source).rename(dest) : QFile::copy(source, dest);
 			}
 			if (!ok) {
 				log(QStringLiteral("Error saving `%1` to `%2`").arg(source, dest), Logger::Error);
+				if (replace) {
+					workDir.setAutoRemove(false);
+				}
 				if (isMain) {
 					break;
+				}
+				if (isSidecar) {
+					metadataOk = false;
 				}
 			} else if (isMain) {
 				mainPath = dest;
@@ -937,9 +950,6 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 		}
 
 		result[index] = { m_image->postSaveProcessed(mainPath, size, saveResult, m_addMd5, m_startCommands, m_count), size, saveResult };
-		if (!m_metadataUpdateFailed) {
-			m_image->saveToMetadataDatabase();
-		}
 	}
 
 	return result;

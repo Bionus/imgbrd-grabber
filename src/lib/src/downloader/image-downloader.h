@@ -42,8 +42,17 @@ class ImageDownloader : public QObject
 		bool shouldUpdateMetadata(const QStringList &paths = {}) const;
 		bool containsImage(const QString &path) const;
 		QStringList metadataToUpdate(const QStringList &paths, bool *sidecarOnly = nullptr) const;
-		void updateExistingMetadata(const QStringList &paths);
-		QList<ImageSaveResult> processAndMove(Image::SaveResult saveResult);
+
+		enum class MetadataUpdate
+		{
+			Skipped,
+			Written,
+			Failed
+		};
+
+		MetadataUpdate updateExistingMetadata(const QStringList &paths);
+		QList<ImageSaveResult> moveAndProcess(Image::SaveResult saveResult, bool &metadataOk);
+		QList<ImageSaveResult> processAndMove(Image::SaveResult saveResult, bool &metadataOk);
 		bool useTemporaryDirectory() const;
 
 	signals:
@@ -78,7 +87,6 @@ class ImageDownloader : public QObject
 		bool m_postSave;
 		bool m_forceExisting;
 		bool m_detailsOnlyForUpdate = false;
-		bool m_metadataUpdateFailed = false;
 
 		NetworkReply *m_reply = nullptr;
 		QUrl m_url;

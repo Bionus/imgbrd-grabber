@@ -106,19 +106,13 @@ class Image : public QObject, public Downloadable
 		QList<QStrP> detailsData() const override;
 
 		// Downloadable
-		struct ProcessedFile
-		{
-			QString path;
-			bool overwrite = false;
-		};
-
 		QUrl url(Size size = Size::Full) const override;
 		void preload(const Filename &filename) override;
 		QStringList paths(const QString &filename, const QString &folder, int count) const;
 		QStringList paths(const Filename &filename, const QString &folder, int count) const override;
 		QMap<QString, Token> generateTokens(Profile *profile) const override;
 		SaveResult preSave(const QString &path, Size size, const QString &destination = QString()) override;
-		QString postSave(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count, bool basic = false) override;
+		ProcessedFile postSave(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count, bool basic = false) override;
 		ProcessedFile processFile(const QString &path, const QString &destination = QString());
 		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
@@ -146,7 +140,7 @@ class Image : public QObject, public Downloadable
 	protected:
 		void init();
 		QString md5forced() const;
-		QString postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
+		ProcessedFile postSaving(const QString &path, Size size, bool addMd5 = true, bool startCommands = false, int count = 1, bool basic = false, bool process = true);
 		QString fixExtension(const QString &path, QString &ext, const QString &destination = QString());
 		ProcessedFile convertFile(const QString &path, QString &ext, const QString &destination = QString());
 		bool writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly = false);

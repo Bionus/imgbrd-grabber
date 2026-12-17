@@ -868,12 +868,11 @@ Image::ProcessedFile Image::convertFile(const QString &originalPath, QString &ex
 	}
 
 	// Metadata
-	writeMetadata(path, ext, QDateTime::currentDateTime());
-
-	return { path, overwriteOutput };
+	const bool metadataWritten = writeMetadata(path, ext, QDateTime::currentDateTime());
+	return { path, overwriteOutput, metadataWritten };
 }
 
-QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
+Image::ProcessedFile Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
 {
 	// When processing in place, file modifications are interleaved with the other steps in their historical order
 	QString path = originalPath;
@@ -946,10 +945,12 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		commands.after();
 	}
 
+	ProcessedFile processed { path };
 	if (process) {
 		const QString previousPath = path;
 		const QDateTime previousDate = QFileInfo(path).lastModified();
-		path = convertFile(path, ext).path;
+		processed = convertFile(path, ext);
+		path = processed.path;
 
 		// Converting a file or writing metadata into it resets its date
 		if (date.isValid() && (path != previousPath || QFileInfo(path).lastModified() != previousDate)) {
@@ -962,7 +963,7 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 	}
 
 	setSavePath(path, size);
-	return path;
+	return processed;
 }
 
 /**
@@ -1177,12 +1178,13 @@ QString Image::onlySidecarPath(const QString &path) const
 
 // A search result may provide types for only some tags. Keep earlier types only
 // for tags still on this post and never override a type supplied by the source.
-static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabaseEntry &stored)
+static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabaseEntry &stored, const QList<Tag> &tags)
 {
 	QSet<QString> untyped(current.allTags.constBegin(), current.allTags.constEnd());
-	for (const QStringList &names : qAsConst(current.tags)) {
-		for (const QString &name : names) {
-			untyped.remove(name);
+	for (const Tag &tag : tags) {
+		// A type without a dedicated column (e.g. studio) is still a known type.
+		if (!tag.type().isUnknown()) {
+			untyped.remove(tag.text());
 		}
 	}
 	for (auto it = stored.tags.constBegin(); it != stored.tags.constEnd(); ++it) {
@@ -1210,7 +1212,7 @@ void Image::saveToMetadataDatabase()
 		const QList<MetadataDatabaseEntry> storedEntries = database->get(entry.md5);
 		for (const MetadataDatabaseEntry &stored : storedEntries) {
 			if (stored.website == entry.website && stored.id == entry.id) {
-				retainTagTypes(entry, stored);
+				retainTagTypes(entry, stored, m_tags);
 				break;
 			}
 		}
@@ -1246,7 +1248,8 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 
 	const QDateTime previousDate = QFileInfo(path).lastModified();
 	bool mediaReplaced = false;
-	const bool ok = useTemporaryDirectory
+	// A repair must never overwrite a sidecar created while Exiftool is running.
+	const bool ok = (sidecarOnly || useTemporaryDirectory)
 		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly, mediaReplaced)
 		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
 	// Other registered copies may have been resized differently.
@@ -1366,7 +1369,7 @@ QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
 					if (!updated.date.isValid()) {
 						updated.date = entry.date;
 					}
-					retainTagTypes(updated, entry);
+					retainTagTypes(updated, entry, m_tags);
 					ret.append(updated);
 					currentFound = true;
 				} else {
@@ -1986,7 +1989,7 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 	return tokens;
 }
 
-QString Image::postSave(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count, bool basic)
+Image::ProcessedFile Image::postSave(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count, bool basic)
 {
 	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
 	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, basic);
@@ -1994,7 +1997,7 @@ QString Image::postSave(const QString &path, Size size, SaveResult res, bool add
 QString Image::postSaveProcessed(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count)
 {
 	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
-	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, false, false);
+	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, false, false).path;
 }
 
 bool Image::isValid() const

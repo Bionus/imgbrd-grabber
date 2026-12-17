@@ -20,12 +20,23 @@
 	static constexpr auto SidecarCaseSensitivity = Qt::CaseSensitive;
 #endif
 
-// Normal saves have no snapshot of the MD5 list. Check for other eligible files
-// that would use the same XMP name before updating an existing file.
+// An unregistered file can also use the same XMP name. Check the directory
+// just before updating an existing file or creating a missing sidecar.
 bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 {
 	const QFileInfo file(path);
 	const QString base = file.completeBaseName();
+	// Avoid listing an entire directory for each repair when the extensions are known.
+	if (!extensions.isEmpty()) {
+		for (const QString &ext : extensions) {
+			if (ext.compare("xmp", Qt::CaseInsensitive) != 0 && ext.compare(file.suffix(), SidecarCaseSensitivity) != 0
+				&& QFileInfo(file.dir().filePath(base + "." + ext)).isFile()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	int matches = 0;
 	const QStringList names = file.dir().entryList(QDir::Files | QDir::Hidden, QDir::NoSort);
 	for (const QString &name : names) {
@@ -33,7 +44,7 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 			continue;
 		}
 		const QString ext = name.mid(base.size() + 1);
-		if (ext.compare("xmp", Qt::CaseInsensitive) == 0 || (!extensions.isEmpty() && !extensions.contains(ext, Qt::CaseInsensitive))) {
+		if (ext.compare("xmp", Qt::CaseInsensitive) == 0) {
 			continue;
 		}
 		if (++matches > 1) {
@@ -113,8 +124,15 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
 {
 	MetadataDatabase *database = profile->metadataDatabase();
-	if (md5.isEmpty() || !database || !profile->getSettings()->value("Save/MetadataDatabase", false).toBool()) {
+	QSettings *settings = profile->getSettings();
+	if (md5.isEmpty() || !database || !settings->value("Save/MetadataDatabase", false).toBool()) {
 		return Result::Skipped;
+	}
+	if (settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()) {
+		const auto extensions = settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+		if (hasSharedSidecar(path, extensions)) {
+			return Result::Skipped;
+		}
 	}
 
 	// Use a configured source for single-post tokens. The merged tokens also

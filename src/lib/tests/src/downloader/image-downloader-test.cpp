@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include "custom-network-access-manager.h"
 #include "downloader/image-downloader.h"
 #include "external/exiftool.h"
@@ -586,6 +587,29 @@ TEST_CASE("ImageDownloader")
 			QFile::remove(sidecar);
 		}
 
+		SECTION("An ignored duplicate with a sidecar does not skip details for a missing destination sidecar")
+		{
+			settings->setValue("Save/MetadataUpdateExisting", false);
+			settings->setValue("Save/MetadataExiftoolSidecar", "only");
+			settings->setValue("Save/md5DuplicatesSameDir", "ignore");
+			QTemporaryDir dir;
+			REQUIRE(dir.isValid());
+			const QString dest = QDir::toNativeSeparators(dir.filePath("existing.png"));
+			const QString duplicate = QDir::toNativeSeparators(dir.filePath("duplicate.png"));
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dest));
+			REQUIRE(QFile::copy(dest, duplicate));
+			REQUIRE(QFile(duplicate + ".xmp").open(QFile::WriteOnly));
+
+			auto img = createImage(profile, site, true);
+			img->setSavePath(dest);
+			profile->addMd5(img->md5(), duplicate);
+			QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
+			ImageDownloader downloader(profile, img, QStringList { dest }, 1, false, false, nullptr, false);
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+			REQUIRE(detailsSpy.count() == 1);
+			REQUIRE(img->token("copyright", QString()) == QString("to_heart_2"));
+		}
+
 		SECTION("Requires the metadata database")
 		{
 			settings->setValue("Save/MetadataDatabase", false);
@@ -765,18 +789,29 @@ TEST_CASE("ImageDownloader")
 				SKIP("Exiftool is not installed");
 			}
 			const QString mode = GENERATE(QString("both"), QString("on_error"));
+			const QString operation = GENERATE(QString("existing"), QString("copy"), QString("staged"));
+			CAPTURE(mode, operation);
 			settings->setValue("Save/MetadataExiftoolSidecar", mode);
 			settings->setValue("Save/MetadataExiftool/1/value", "%id%");
 			auto img = createImage(profile, site);
-			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/invalid.jpg");
-			QFile media(dest);
+			QTemporaryDir dir;
+			REQUIRE(dir.isValid());
+			if (operation == "staged") {
+				settings->setValue("tempPathOverride", dir.path());
+			}
+			settings->setValue("Save/md5DuplicatesSameDir", "copy");
+			const QString source = QDir::toNativeSeparators(dir.filePath("invalid.jpg"));
+			const bool existing = operation == "existing";
+			const QString dest = existing ? source : QDir::toNativeSeparators(dir.filePath("copy.jpg"));
+			QFile media(source);
 			REQUIRE(media.open(QFile::WriteOnly));
 			REQUIRE(media.write("invalid") == 7);
 			media.close();
-			profile->addMd5(img->md5(), dest);
+			profile->addMd5(img->md5(), source);
 
 			ImageDownloader downloader(profile, img, QStringList { dest }, 1, false, false, nullptr, false);
-			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+			const auto expected = existing ? Image::SaveResult::AlreadyExistsDisk : Image::SaveResult::Copied;
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, expected }}, true);
 			REQUIRE(QFile::remove(dest + ".xmp"));
 			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty() == (mode == "both"));
 		}
