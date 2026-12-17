@@ -43,6 +43,6 @@ TEST_CASE("WebP frame delays")
 		const QByteArray still = "RIFF" + QByteArray::fromHex("0e000000") + "WEBPVP8L" + QByteArray::fromHex("020000002f00");
 		data = still;
 		REQUIRE(setWebpFrameDelays(webp, { 33, 17 }, 40));
-		REQUIRE(data == still);
+		REQUIRE(webp.data() == still);
 	}
 }
