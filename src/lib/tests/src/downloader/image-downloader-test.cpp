@@ -143,12 +143,26 @@ TEST_CASE("ImageDownloader")
 		QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
 		ImageDownloader downloader(profile, img, QStringList { zip }, 1, true, false);
 
-		SECTION("Skip when the selected target exists, even with overwrite enabled")
+		SECTION("Retry an existing target only when both overwrite and delete are enabled")
 		{
-			REQUIRE(QFile::copy(zip, target));
-			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
-			REQUIRE(detailsSpy.isEmpty());
-			REQUIRE(QFile::exists(target));
+			const bool overwrite = GENERATE(false, true);
+			const bool removeZip = GENERATE(false, true);
+			CAPTURE(overwrite, removeZip);
+			settings->setValue("Save/ConvertUgoiraOverwrite", overwrite);
+			settings->setValue("Save/ConvertUgoiraDeleteOriginal", removeZip);
+			const QByteArray previous = "previous output";
+			QFile output(target);
+			REQUIRE(output.open(QFile::WriteOnly));
+			REQUIRE(output.write(previous) == previous.size());
+			output.close();
+
+			// The invalid ZIP fails extraction if a retry is attempted. Both files must survive.
+			const bool retry = overwrite && removeZip;
+			const auto expected = retry ? Image::SaveResult::Error : Image::SaveResult::AlreadyExistsDisk;
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, expected }}, true, false, false, false);
+			REQUIRE(detailsSpy.count() == (retry ? 1 : 0));
+			REQUIRE(output.open(QFile::ReadOnly));
+			REQUIRE(output.readAll() == previous);
 		}
 
 		SECTION("Skip when conversion is disabled")
@@ -591,8 +605,11 @@ TEST_CASE("ImageDownloader")
 TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 {
 	const QString format = GENERATE(QString("gif"), QString("webm"), QString("apng"), QString("webp"), QString("mkv"));
-	const bool removeZip = GENERATE(false, true);
-	CAPTURE(format, removeZip);
+	enum class Mode { KeepZip, DeleteZip, ReplaceOutput };
+	const auto mode = GENERATE(Mode::KeepZip, Mode::DeleteZip, Mode::ReplaceOutput);
+	const bool removeZip = mode != Mode::KeepZip;
+	const bool replace = mode == Mode::ReplaceOutput;
+	CAPTURE(format, removeZip, replace);
 	setupSource("Danbooru (2.0)");
 	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
 	const QScopedPointer<Profile> profile(makeProfile());
@@ -602,6 +619,7 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	settings->setValue("Save/ConvertUgoira", true);
 	settings->setValue("Save/ConvertUgoiraFormat", format);
 	settings->setValue("Save/ConvertUgoiraDeleteOriginal", removeZip);
+	settings->setValue("Save/ConvertUgoiraOverwrite", replace);
 	settings->setValue("Save/md5DuplicatesSameDir", "ignore");
 	Site *site = profile->getSites().value("danbooru.donmai.us");
 	REQUIRE(site != nullptr);
@@ -620,6 +638,9 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	// A conversion to a different format must not suppress the selected one.
 	const QString other = dir.filePath(format == "webp" ? "out.7331.gif" : "out.7331.webp");
 	REQUIRE(QFile::copy(dir.filePath("red.png"), other));
+	if (replace) {
+		REQUIRE(QFile::copy(dir.filePath("blue.png"), target));
+	}
 	REQUIRE(createZip(zip, {{ dir.filePath("red.png"), "000000.png" }, { dir.filePath("blue.png"), "000001.png" }}));
 	QFile file(zip);
 	REQUIRE(file.open(QFile::ReadOnly));
