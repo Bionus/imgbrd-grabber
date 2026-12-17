@@ -120,7 +120,7 @@ class Image : public QObject, public Downloadable
 
 		// Metadata
 		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
-		void saveToMetadataDatabase();
+		void saveToMetadataDatabase(bool metadataWritten = true);
 		QString onlySidecarPath(const QString &path) const;
 		MetadataDatabaseEntry metadataDatabaseEntry() const;
 		QList<MetadataDatabaseEntry> knownSources(Profile *profile) const;

@@ -120,7 +120,8 @@ void ImageDownloader::save()
 	const bool existing = !m_force && !updateDestinations && !blacklistNeedTags && !filenameNeedExactTags && !m_filename.needTemporaryFile(m_image->tokens(m_profile)) && destinationsExist;
 	const auto md5Result = existing ? QPair<QString, QString>() : m_profile->md5Action(m_image->md5(), md5Path);
 	const QString &md5action = md5Result.first;
-	const bool updateDuplicate = md5action == "ignore" && QFile::exists(md5Result.second) && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
+	const bool ignoreDuplicate = md5action == "ignore" && QFile::exists(md5Result.second);
+	const bool updateDuplicate = ignoreDuplicate && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
 	if (existing || (md5action == "ignore" && !m_force && !updateDestinations && !updateDuplicate)) {
 		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
@@ -149,7 +150,15 @@ void ImageDownloader::save()
 	const bool filenameNeedTags = needTags == 2 || (needTags == 1 && m_image->hasUnknownTag());
 	const int metadataTagLevel = existingToUpdate ? metadataNeedExactTags(m_profile->getSettings()) : 0;
 	const bool metadataNeedTags = metadataTagLevel == 2 || (metadataTagLevel == 1 && m_image->hasUnknownTag());
-	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
+
+	// The database needs the post's tags and date even if no template uses them.
+	// An incomplete search result would otherwise erase tags on refresh.
+	const bool databaseNeedsDetails = m_postSave && m_size != Image::Size::Thumbnail && m_image->id() > 0
+		&& (existingToUpdate || !destinationsExist || m_force)
+		&& m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool()
+		&& (forcedTokens.contains("tags") || forcedTokens.contains("*") || (forcedTokens.contains("date") && !m_image->createdAt().isValid()))
+		&& m_image->parentSite()->detailsApi() != nullptr;
+	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || databaseNeedsDetails || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
 	if (!needDetails && !needUgoiraData) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
@@ -157,11 +166,11 @@ void ImageDownloader::save()
 
 	// If the details are only needed to update the metadata of existing files, failing to load them is not an error
 	// MD5 duplicates are skipped no matter their filename or tags
-	m_detailsOnlyForUpdate = !retryUgoira && existingToUpdate && (updateDuplicate || (!blacklistNeedTags && !filenameNeedExactTags));
+	m_detailsOnlyForUpdate = !retryUgoira && existingToUpdate && (ignoreDuplicate || (!blacklistNeedTags && !filenameNeedExactTags));
 
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 	if (needDetails) {
-		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags), Logger::Info);
+		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4 / from metadata update: %5)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags).arg(metadataNeedTags || databaseNeedsDetails), Logger::Info);
 		m_image->loadDetails();
 	} else {
 		// Danbooru accepts API keys on the JSON metadata endpoint but rejects them on HTML posts.
@@ -822,7 +831,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	}
 
 	// A single database entry covers all destinations, including existing copies.
-	// Record a new post only after all of its metadata writes have succeeded.
+	// Wait for all writes before deciding whether the post needs a retry.
 	const MetadataUpdate update = updateExistingMetadata(m_paths);
 	bool metadataOk = update != MetadataUpdate::Failed;
 	const bool stage = useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied);
@@ -833,8 +842,8 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	if (stage) {
 		processExistingFiles(results);
 	}
-	if (m_postSave && metadataOk && (update == MetadataUpdate::Written || savedNew)) {
-		m_image->saveToMetadataDatabase();
+	if (m_postSave && (update == MetadataUpdate::Written || savedNew)) {
+		m_image->saveToMetadataDatabase(metadataOk);
 	}
 	return results;
 }
