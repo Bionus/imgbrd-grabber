@@ -130,14 +130,20 @@ void ImageDownloader::save()
 	const int localNeedTags = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const int needTags = qMax(globalNeedTags, localNeedTags);
 	const bool filenameNeedTags = needTags == 2 || (needTags == 1 && m_image->hasUnknownTag());
-	if (!blacklistNeedTags && !needFileUrl && !needUgoiraData && (!m_loadTags || !m_paths.isEmpty() || !filenameNeedTags)) {
+	const bool needDetails = blacklistNeedTags || needFileUrl || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
+	if (!needDetails && !needUgoiraData) {
 		loadedSave(Image::LoadTagsResult::Ok);
 		return;
 	}
 
-	log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags), Logger::Info);
 	connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
-	m_image->loadDetails();
+	if (needDetails) {
+		log(QStringLiteral("Not enough information to directly load the image (from blacklist: %1 / from file url: %2 / from filename tags: %3/%4)").arg(blacklistNeedTags).arg(needFileUrl).arg(filenameNeedTags).arg(needTags), Logger::Info);
+		m_image->loadDetails();
+	} else {
+		// Danbooru accepts API keys on the JSON metadata endpoint but rejects them on HTML posts.
+		m_image->loadUgoiraDetails();
+	}
 }
 
 int ImageDownloader::needExactTags(QSettings *settings) const
