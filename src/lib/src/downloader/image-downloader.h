@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <functional>
 #include "downloader/file-downloader.h"
 #include "downloader/image-save-result.h"
 #include "filename/filename.h"
@@ -24,6 +25,7 @@ class ImageDownloader : public QObject
 	public:
 		ImageDownloader(Profile *profile, QSharedPointer<Image> img, QString filename, QString path, int count, bool addMd5, bool startCommands, QObject *parent = nullptr, bool loadTags = true, bool rotate = true, bool force = false, Image::Size size = Image::Size::Unknown, bool postSave = true, bool forceExisting = false);
 		ImageDownloader(Profile *profile, QSharedPointer<Image> img, QStringList paths, int count, bool addMd5, bool startCommands, QObject *parent = nullptr, bool rotate = true, bool force = false, Image::Size size = Image::Size::Unknown, bool postSave = true, bool forceExisting = false);
+		ImageDownloader(Profile *profile, QSharedPointer<Image> img, std::function<QString()> chooseDestination, QObject *parent);
 		~ImageDownloader() override;
 		bool isRunning() const;
 		void setSize(Image::Size size);
@@ -81,6 +83,7 @@ class ImageDownloader : public QObject
 		bool m_loadTags;
 		QStringList m_paths;
 		QString m_temporaryPath;
+		std::function<QString()> m_chooseDestination;
 		int m_count;
 		bool m_addMd5;
 		bool m_startCommands;
