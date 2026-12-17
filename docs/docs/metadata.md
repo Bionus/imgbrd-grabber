@@ -60,3 +60,73 @@ The sidecar file settings allows you to control whether Grabber will write to XM
 * **Only sidecar**: will only write to the sidecar file, without touching the original file
 
 By default, Grabber will use your filename to generate the sidecar file, appending the XMP extension to it. So for example, `image.jpg` will have a sidecar file called `image.jpg.xmp`. Some other programs prefer the `image.xmp` format (without the original extension), so you can check the "Do not include original extension in sidecar file names" setting if you prefer that format.
+
+
+
+## Repair missing sidecars
+
+Choose **Tools > Repair missing sidecars**. The **Folder** field starts with your save folder. You can paste a different path without changing your save settings. Click **Start** to check that folder and its subfolders without running another search.
+
+Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
+
+Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions and gallery positions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
+
+The tool leaves the media and existing sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
+
+
+## Updating metadata of existing files
+
+By default, files that already exist are skipped. If you enabled the [metadata database](#metadata-database), you can check "Update the metadata of existing files": Grabber will then load the details of the post and write its metadata again (Windows properties, Exiftool and XMP sidecar files), without downloading the file again. This applies both to files that exist at the destination and to files found elsewhere when [duplicate files](duplicate-files.md) are set to "Don't save".
+
+Grabber tracks each file by MD5 and updates it once per post ID on each website. Two posts on the same website can each contribute tags for the same file. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags. If you have several copies of the same image, only the ones at the destination of the current download are updated, or all of them if it is skipped because of the "Don't save" setting.
+
+Since tags mostly change shortly after a post is uploaded, you can also check "Also refresh posts younger than" a given number of days: posts already fetched from the current website are then updated again while they are younger than that. The post date is used. If the post has none, the oldest post date of the other websites the file was found on is used, and otherwise the file's modification date.
+
+| Post for this file on this website | Refresh disabled | Refresh enabled |
+|---|---|---|
+| New post ID | Updated once | Updated once |
+| Previously recorded post ID | Skipped | Updated if the post is younger than the given number of days |
+
+Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement. For websites that don't provide the MD5 of their images, existing files can only be updated if your filename makes Grabber download the image first, for example with `%md5%`.
+
+Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
+
+When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. In that case, Grabber creates the sidecar in a temporary directory and leaves the media alone. If another program creates the sidecar during the repair, Grabber keeps that copy.
+
+For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
+
+If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. Grabber skips the update when two eligible files share that name. This can also happen with a converted animation and its original ZIP when both extensions are enabled. Include the extension to give each file its own sidecar.
+
+If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
+
+Note that this does not run commands or write log files again.
+
+
+## Metadata database
+
+If you check "Keep a database of the metadata of all the sources of each file", Grabber will store the tags of every file it saves or updates in a `metadata.sqlite` file in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
+
+Some websites supply tags or a date only on the post details page. Grabber loads those details for the database even if your filename and metadata templates do not use them. If the request fails, **Save As** in the viewer can still copy local media. Grabber keeps the previous database record and uses its tags for merged tokens when the search result has none.
+
+If updating existing files is off, Grabber keeps the source record for a successful download even when writing metadata fails. This lets you merge the tags or repair a missing sidecar later. If you turn updates on later, the post counts as already recorded.
+
+This allows using tokens that combine the information of all the websites a file was found on, which is mostly useful in metadata:
+
+* `%websites%`, `%websiteids%` and `%websitenames%` list all the websites the file was found on.
+* `%merged_all%`, `%merged_artist%`, `%merged_character%`, etc. combine the tags of all those websites.
+* `%merged_date%` is the oldest post date of all those websites, in UTC.
+
+For example, downloading the same image from Danbooru then Gelbooru with the Exiftool property `XMP:Subject` set to `%merged_all%` will write the tags of both websites in the second file's metadata.
+
+The `metadata` table contains the following columns: `md5`, `website`, `item` (the image ID on that website), `rating`, `date` (the post date on that website, in ISO 8601 UTC), `artist`, `copyright`, `character`, `model`, `species`, `meta`, `general`, `contributor`, `photo_set`, `lore`, `tags` (all tags, including types without a column and untyped ones) and `updated_at`. Tag columns are stored as JSON arrays.
+
+
+## File date
+
+The "File date" setting (in the "Save" settings) decides which date is given to saved files:
+
+* **Source date**: the post date on the website the file is downloaded from, or its metadata last updated from.
+* **Original date**: the oldest post date of all the websites the file was found on. This requires the metadata database, otherwise it is the same as the source date.
+* **Download date**: the date of the file is not changed.
+
+If a date is missing, the next one in this list is used. For example, a file downloaded from a website that doesn't provide post dates will still get a date if it was found on another website that does.
