@@ -105,6 +105,18 @@ TEST_CASE("The metadata database requests tags supplied only by the details endp
 	stored.allTags = QStringList { "previous" };
 	REQUIRE(profile->metadataDatabase()->save(stored));
 
+	// Save As can still copy local media after a failed details request.
+	CustomNetworkAccessManager::NextFiles.enqueue("404");
+	QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+	img->loadDetails();
+	REQUIRE(spy.wait());
+	REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::NetworkError);
+	img->saveToMetadataDatabase();
+	const auto previous = profile->metadataDatabase()->get(img->md5());
+	REQUIRE(previous.size() == 1);
+	REQUIRE(previous.first().allTags == QStringList("previous"));
+	REQUIRE(img->token<QStringList>("merged_all") == QStringList("previous"));
+
 	QFile details(dir.filePath("details.json"));
 	REQUIRE(details.open(QFile::WriteOnly));
 	REQUIRE(details.write(R"({"post":{"id":7331,"md5":"1bc29b36f623ba82aaf6724fd3b16718","ext":".jpg"},"tags":[{"tag":{"tag":"current","num":1,"type":2}}]})") > 0);

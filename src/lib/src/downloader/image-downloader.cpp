@@ -122,7 +122,9 @@ void ImageDownloader::save()
 	const QString &md5action = md5Result.first;
 	const bool ignoreDuplicate = md5action == "ignore" && QFile::exists(md5Result.second);
 	const bool updateDuplicate = ignoreDuplicate && !metadataToUpdate(m_profile->md5Exists(m_image->md5())).isEmpty();
-	if (existing || (md5action == "ignore" && !m_force && !updateDestinations && !updateDuplicate)) {
+	// Save As can still download a deleted duplicate whose MD5 was retained.
+	const bool saveDeleted = m_forceExisting && m_postSave && !ignoreDuplicate;
+	if (existing || (md5action == "ignore" && !m_force && !saveDeleted && !updateDestinations && !updateDuplicate)) {
 		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 			m_image->loadUgoiraDetails();
@@ -152,12 +154,8 @@ void ImageDownloader::save()
 	const bool metadataNeedTags = metadataTagLevel == 2 || (metadataTagLevel == 1 && m_image->hasUnknownTag());
 
 	// The database needs the post's tags and date even if no template uses them.
-	// An incomplete search result would otherwise erase tags on refresh.
-	const bool databaseNeedsDetails = m_postSave && m_size != Image::Size::Thumbnail && m_image->id() > 0
-		&& (existingToUpdate || !destinationsExist || m_force)
-		&& m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool()
-		&& (forcedTokens.contains("tags") || forcedTokens.contains("*") || (forcedTokens.contains("date") && !m_image->createdAt().isValid()))
-		&& m_image->parentSite()->detailsApi() != nullptr;
+	const bool databaseNeedsDetails = m_postSave && m_size != Image::Size::Thumbnail
+		&& (existingToUpdate || !destinationsExist || m_force) && m_image->needsMetadataDetails();
 	const bool needDetails = blacklistNeedTags || needFileUrl || metadataNeedTags || databaseNeedsDetails || (m_loadTags && m_paths.isEmpty() && filenameNeedTags);
 	if (!needDetails && !needUgoiraData) {
 		loadedSave(Image::LoadTagsResult::Ok);
