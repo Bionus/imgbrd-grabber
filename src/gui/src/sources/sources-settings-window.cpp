@@ -148,8 +148,7 @@ SourcesSettingsWindow::SourcesSettingsWindow(Profile *profile, Site *site, QWidg
 			const QString id = field.id;
 			const QString val = m_site->settings()->value("auth/" + id).toString();
 
-			const bool pixivToken = site->type() == "Pixiv" && (id == "accessToken" || id == "refreshToken");
-			m_credentialFields[type][id] = createLineEdit(credentialsWidget, val.isEmpty() ? field.def : val, field.isPassword || pixivToken);
+			m_credentialFields[type][id] = createLineEdit(credentialsWidget, val.isEmpty() ? field.def : val, field.isPassword);
 			formLayout->addRow(fieldLabels.contains(id) ? fieldLabels[id] : id, m_credentialFields[type][id]);
 			fields.insert(id, m_credentialFields[type][id]);
 		}
