@@ -4,6 +4,10 @@
  *
  * Copyright (c) 2013-2023 Colin Duquesnoy and QDarkStyleSheet contributors
  * Code released under the MIT License, images under CC BY 4.0.
+ *
+ * The colors below are replaced by shades of the system accent color, in the stylesheet and in the images.
+ * They are ordered from the closest to the background to the furthest.
+ * @accent-colors #DAEDFF #9FCBFF #73C7FF #37AEFE #259AE9
  */
 /* ---------------------------------------------------------------------------
 
