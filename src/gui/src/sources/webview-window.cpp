@@ -77,7 +77,7 @@ WebViewWindow::WebViewWindow(Site *site, QStringList cookies, QWidget *parent)
 	m_cookies = std::move(cookies);
 }
 
-WebViewWindow::WebViewWindow(const QUrl &url, const QString &callbackScheme, QWidget *parent)
+WebViewWindow::WebViewWindow(const QUrl &url, const QString &callbackScheme, const QString &acceptLanguage, QWidget *parent)
 	: QDialog(parent), ui(new Ui::WebViewWindow)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
@@ -87,6 +87,7 @@ WebViewWindow::WebViewWindow(const QUrl &url, const QString &callbackScheme, QWi
 
 	// A new off-the-record profile uses the browser's own user agent, not the API client's.
 	auto *profile = new QWebEngineProfile(this);
+	profile->setHttpAcceptLanguage(acceptLanguage);
 	auto *page = new QWebEnginePage(profile, ui->webView);
 	ui->webView->setPage(page);
 	connect(page, &QWebEnginePage::urlChanged, this, [this](const QUrl &current) {
