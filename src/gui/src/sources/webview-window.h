@@ -12,6 +12,7 @@ namespace Ui
 
 
 class QWidget;
+class QUrl;
 class Site;
 
 class WebViewWindow : public QDialog
@@ -37,6 +38,9 @@ class WebViewWindow : public QDialog
 		 */
 		explicit WebViewWindow(Site *site, QStringList cookies, QWidget *parent = nullptr);
 
+		/// Open a private sign-in page without importing or saving site cookies.
+		WebViewWindow(const QUrl &url, const QString &callbackScheme, const QString &acceptLanguage, QWidget *parent);
+
 		/**
 		 * Destroys this window.
 		 */
@@ -49,10 +53,11 @@ class WebViewWindow : public QDialog
 		 * @param cookieName The name of the cookie that was found
 		 */
 		void cookieFound(const QString &cookieName);
+		void authorizationCallback(const QUrl &origin, const QUrl &url);
 
 	private:
 		Ui::WebViewWindow *ui;
-		Site *m_site;
+		Site *m_site = nullptr;
 		QTimer m_saveCookies;
 		QStringList m_cookies;
 };
