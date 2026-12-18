@@ -278,7 +278,8 @@ void SourcesSettingsWindow::signInWithPixiv()
 
 	auto *manager = new NetworkManager();
 	auto *login = new OAuth2Login(auth, m_site, manager, m_site->settings());
-	auto *window = new WebViewWindow(login->startPixivLogin(), auth->urlProtocol(), this);
+	// Pixiv falls back to Japanese when the browser's language is unsupported.
+	auto *window = new WebViewWindow(login->startPixivLogin(), auth->urlProtocol(), "en-US,en;q=0.9", this);
 	manager->setParent(login);
 	login->setParent(window);
 	window->setWindowTitle(tr("Sign in with Pixiv"));
