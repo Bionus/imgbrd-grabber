@@ -2,6 +2,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryFile>
+#include <QUrlQuery>
 #include "auth/oauth2-auth.h"
 #include "custom-network-access-manager.h"
 #include "logger.h"
@@ -10,6 +11,7 @@
 #include "models/profile.h"
 #include "models/site.h"
 #include "models/source.h"
+#include "models/source-engine.h"
 #include "network/network-manager.h"
 #include "catch.h"
 #include "source-helpers.h"
@@ -108,5 +110,102 @@ TEST_CASE("OAuth2Login")
 		testLogin("client_credentials", "header", "404", Login::Result::Failure, QString(), site, &accessManager);
 		testLogin("client_credentials", "body", "tests/resources/oauth2/no_token_type.json", Login::Result::Failure, QString(), site, &accessManager);
 		testLogin("password", "body", "tests/resources/oauth2/wrong_token_type.json", Login::Result::Failure, QString(), site, &accessManager);
+	}
+}
+
+TEST_CASE("Pixiv browser login")
+{
+	setupSource("Pixiv");
+	setupSite("Pixiv", "www.pixiv.net");
+	const QScopedPointer<Profile> profile(makeProfile());
+	Site *site = profile->getSites().value("www.pixiv.net");
+	REQUIRE(site != nullptr);
+	auto *auth = dynamic_cast<OAuth2Auth*>(site->getSourceEngine()->getAuths().value("oauth2_pkce"));
+	REQUIRE(auth != nullptr);
+
+	NetworkManager manager;
+	MixedSettings *settings = site->settings();
+	settings->setValue("auth/accessToken", "old_access");
+	settings->setValue("auth/refreshToken", "old_refresh");
+	OAuth2Login login(auth, site, &manager, settings);
+	QSignalSpy spy(&login, &Login::loggedIn);
+	const QUrl url = login.startPixivLogin();
+	const QUrl origin("https://accounts.pixiv.net/login");
+	const QUrl callback("pixiv://account/login?code=test_code");
+
+	SECTION("Each attempt has a fresh S256 challenge")
+	{
+		const QUrlQuery query(url);
+		REQUIRE(url.adjusted(QUrl::RemoveQuery) == QUrl(auth->authorizationUrl()));
+		REQUIRE(query.queryItemValue("client") == "pixiv-android");
+		REQUIRE(query.queryItemValue("code_challenge_method") == "S256");
+		const QString challenge = query.queryItemValue("code_challenge");
+		REQUIRE(challenge.size() == 43);
+		REQUIRE_FALSE(query.hasQueryItem("code_verifier"));
+		REQUIRE(QUrlQuery(login.startPixivLogin()).queryItemValue("code_challenge") != challenge);
+	}
+
+	SECTION("Reject invalid callbacks without exchanging a code")
+	{
+		login.finishPixivLogin(QUrl("https://accounts.pixiv.net.example.org"), callback);
+		REQUIRE(spy.size() == 1);
+		REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Failure);
+
+		const QStringList invalid {
+			"https://account/login?code=test", "pixiv://other/login?code=test",
+			"pixiv://account/login/other?code=test", "pixiv://account/login?code=",
+			"pixiv://account/login?code=one&code=two", "pixiv://account/login?error=denied&code=test"
+		};
+		for (const QString &target : invalid) {
+			login.startPixivLogin();
+			login.finishPixivLogin(origin, QUrl(target));
+			REQUIRE(spy.size() == 1);
+			REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Failure);
+		}
+	}
+
+	SECTION("A partial token response preserves the previous account")
+	{
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/oauth2/ok.json");
+		login.finishPixivLogin(origin, callback);
+		REQUIRE(spy.wait());
+		REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Failure);
+		REQUIRE(settings->value("auth/accessToken").toString() == "old_access");
+		REQUIRE(settings->value("auth/refreshToken").toString() == "old_refresh");
+	}
+
+	SECTION("The default login reuses the saved tokens without a second exchange")
+	{
+		QTemporaryFile response;
+		REQUIRE(response.open());
+		response.write(R"({"response":{"token_type":"bearer","access_token":"new_access","refresh_token":"new_refresh","expires_in":3600}})");
+		response.close();
+		CustomNetworkAccessManager::NextFiles.enqueue(response.fileName());
+		login.finishPixivLogin(origin, callback);
+		REQUIRE(spy.wait());
+		REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Success);
+		REQUIRE(settings->value("auth/refreshToken").toString() == "new_refresh");
+		REQUIRE(settings->value("auth/accessTokenExpiration").toDateTime() > QDateTime::currentDateTimeUtc());
+
+		login.finishPixivLogin(origin, callback);
+		REQUIRE(spy.size() == 1);
+		REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Failure);
+		site->syncSettings();
+		site->loadConfig();
+		site->login(true);
+		REQUIRE(site->isLoggedIn());
+		const QNetworkRequest request = site->makeRequest(QUrl("https://app-api.pixiv.net/"));
+		REQUIRE(request.rawHeader("Authorization") == "Bearer new_access");
+
+		// Once the access token expires, the normal refresh flow must still work.
+		site->setSetting("auth/accessTokenExpiration", QDateTime::currentDateTimeUtc().addSecs(-1), {});
+		site->loadConfig();
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/oauth2/ok.json");
+		QSignalSpy refreshSpy(site, &Site::loggedIn);
+		site->login(true);
+		REQUIRE(refreshSpy.wait());
+		REQUIRE(site->isLoggedIn());
+		REQUIRE(site->setting("auth/accessToken").toString() == "test_token");
+		REQUIRE(site->setting("auth/refreshToken").toString() == "new_refresh");
 	}
 }
