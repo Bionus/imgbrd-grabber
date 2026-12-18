@@ -2,6 +2,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryFile>
+#include <QTest>
 #include <QUrlQuery>
 #include "auth/oauth2-auth.h"
 #include "custom-network-access-manager.h"
@@ -172,6 +173,33 @@ TEST_CASE("Pixiv browser login")
 		REQUIRE(spy.takeFirst().first().value<Login::Result>() == Login::Failure);
 		REQUIRE(settings->value("auth/accessToken").toString() == "old_access");
 		REQUIRE(settings->value("auth/refreshToken").toString() == "old_refresh");
+	}
+
+	SECTION("Confirming the site settings keeps automatic token refresh running")
+	{
+		// Sign in with cached tokens, then recreate the login as the Confirm button does.
+		settings->setValue("auth/accessTokenExpiration", QDateTime::currentDateTimeUtc().addSecs(2));
+		site->syncSettings();
+		site->loadConfig();
+		site->login(true);
+		REQUIRE(site->isLoggedIn());
+		site->loadConfig();
+
+		// No search or explicit login should be needed for either refresh.
+		QSignalSpy loginSpy(site, &Site::loggedIn);
+		QTemporaryFile response;
+		REQUIRE(response.open());
+		response.write(R"({"token_type":"bearer","access_token":"renewed","refresh_token":"rotated","expires_in":1})");
+		response.close();
+		CustomNetworkAccessManager::NextFiles.enqueue(response.fileName());
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/oauth2/ok.json");
+		const auto refreshed = [site]() {
+			return site->setting("auth/accessToken").toString() == "test_token";
+		};
+		REQUIRE(QTest::qWaitFor(refreshed, 5000));
+		REQUIRE(site->setting("auth/refreshToken").toString() == "rotated");
+		REQUIRE(loginSpy.isEmpty());
+		REQUIRE(site->isLoggedIn());
 	}
 
 	SECTION("The default login reuses the saved tokens without a second exchange")

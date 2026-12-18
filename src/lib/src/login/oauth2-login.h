@@ -5,6 +5,7 @@
 #include <QList>
 #include <QMap>
 #include <QString>
+#include <QTimer>
 #include "login/login.h"
 
 using QStrP = QPair<QString, QString>;
@@ -48,6 +49,9 @@ class OAuth2Login : public Login
 		void postRequest(QList<QStrP> body, QMap<QString, QByteArray> headers = {});
 
 	private:
+		bool hasValidRefreshToken(const QDateTime &now) const;
+		void scheduleRefresh();
+
 		OAuth2Auth *m_auth;
 		Site *m_site;
 		NetworkManager *m_manager;
@@ -59,6 +63,7 @@ class OAuth2Login : public Login
 		QString m_refreshToken;
 		QDateTime m_accessTokenExpiration;
 		QDateTime m_refreshTokenExpiration;
+		QTimer m_refreshTimer;
 		bool m_refreshing = false;
 		bool m_refreshForLogin = false;
 };
