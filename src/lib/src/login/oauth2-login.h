@@ -15,6 +15,7 @@ class NetworkManager;
 class NetworkReply;
 class OAuth2Auth;
 class QNetworkRequest;
+class QUrl;
 class Site;
 
 class OAuth2Login : public Login
@@ -25,6 +26,9 @@ class OAuth2Login : public Login
 		explicit OAuth2Login(OAuth2Auth *auth, Site *site, NetworkManager *manager, MixedSettings *settings);
 		bool isTestable() const override;
 		void complementRequest(QNetworkRequest *request) const override;
+
+		QUrl startPixivLogin();
+		void finishPixivLogin(const QUrl &origin, const QUrl &callback);
 
 	public slots:
 		void login() override;
@@ -50,6 +54,7 @@ class OAuth2Login : public Login
 		MixedSettings *m_settings;
 		NetworkReply *m_tokenReply = nullptr;
 		NetworkReply *m_refreshReply = nullptr;
+		QString m_codeVerifier;
 		QString m_accessToken;
 		QString m_refreshToken;
 		QDateTime m_accessTokenExpiration;

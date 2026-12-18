@@ -47,6 +47,11 @@ class SourcesSettingsWindow : public QDialog
 		void updateFields();
 
 	private:
+		void checkLogin();
+		#if defined(USE_WEBENGINE)
+			void signInWithPixiv();
+		#endif
+
 		Ui::SourcesSettingsWindow *ui;
 		Site *m_site;
 		QSettings *m_globalSettings;

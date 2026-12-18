@@ -16,6 +16,9 @@
 #include "network/persistent-cookie-jar.h"
 #include "login/login-factory.h"
 #if defined(USE_WEBENGINE)
+	#include "auth/oauth2-auth.h"
+	#include "login/oauth2-login.h"
+	#include "network/network-manager.h"
 	#include "webview-window.h"
 #endif
 
@@ -116,6 +119,15 @@ SourcesSettingsWindow::SourcesSettingsWindow(Profile *profile, Site *site, QWidg
 	};
 	QMultiMap<QString, QLineEdit*> fields;
 	auto auths = m_site->getSourceEngine()->getAuths();
+	#if defined(USE_WEBENGINE)
+		// Pixiv's browser flow and manual tokens share the same saved credentials.
+		if (site->type() == "Pixiv" && auths.contains("oauth2") && auths.contains("oauth2_pkce")) {
+			auths.remove("oauth2_pkce");
+			auto *button = new QPushButton(tr("Sign in with Pixiv"), ui->widgetTestLogin);
+			connect(button, &QPushButton::clicked, this, &SourcesSettingsWindow::signInWithPixiv);
+			ui->horizontalLayout->insertWidget(1, button);
+		}
+	#endif
 	int activeLoginIndex = 0;
 	for (auto it = auths.constBegin(); it != auths.constEnd(); ++it) {
 		const QString &id = it.key();
@@ -136,7 +148,8 @@ SourcesSettingsWindow::SourcesSettingsWindow(Profile *profile, Site *site, QWidg
 			const QString id = field.id;
 			const QString val = m_site->settings()->value("auth/" + id).toString();
 
-			m_credentialFields[type][id] = createLineEdit(credentialsWidget, val.isEmpty() ? field.def : val, field.isPassword);
+			const bool pixivToken = site->type() == "Pixiv" && (id == "accessToken" || id == "refreshToken");
+			m_credentialFields[type][id] = createLineEdit(credentialsWidget, val.isEmpty() ? field.def : val, field.isPassword || pixivToken);
 			formLayout->addRow(fieldLabels.contains(id) ? fieldLabels[id] : id, m_credentialFields[type][id]);
 			fields.insert(id, m_credentialFields[type][id]);
 		}
@@ -245,12 +258,52 @@ void SourcesSettingsWindow::setLoginType(int index)
 void SourcesSettingsWindow::testLogin()
 {
 	saveSettings();
+	checkLogin();
+}
 
+void SourcesSettingsWindow::checkLogin()
+{
 	setLoginStatus(tr("Connection..."));
 
-	connect(m_site, &Site::loggedIn, this, &SourcesSettingsWindow::loginTested);
+	connect(m_site, &Site::loggedIn, this, &SourcesSettingsWindow::loginTested, Qt::SingleShotConnection);
 	m_site->login(true);
 }
+
+#if defined(USE_WEBENGINE)
+void SourcesSettingsWindow::signInWithPixiv()
+{
+	auto *auth = dynamic_cast<OAuth2Auth*>(m_site->getSourceEngine()->getAuths().value("oauth2_pkce"));
+	if (auth == nullptr) {
+		return;
+	}
+
+	auto *manager = new NetworkManager();
+	auto *login = new OAuth2Login(auth, m_site, manager, m_site->settings());
+	auto *window = new WebViewWindow(login->startPixivLogin(), auth->urlProtocol(), this);
+	manager->setParent(login);
+	login->setParent(window);
+	window->setWindowTitle(tr("Sign in with Pixiv"));
+	connect(m_site->settings(), &QObject::destroyed, window, &QDialog::reject);
+	connect(window, &WebViewWindow::authorizationCallback, login, &OAuth2Login::finishPixivLogin, Qt::SingleShotConnection);
+	connect(window, &QDialog::rejected, this, [this]() {
+		setLoginStatus(tr("Sign-in cancelled."));
+	});
+	connect(login, &Login::loggedIn, window, [this, window](Login::Result result) {
+		window->accept();
+		if (result != Login::Result::Success) {
+			setLoginStatus(tr("Pixiv sign-in failed. Please try again."));
+			return;
+		}
+
+		// Activate the tokens without saving unrelated edits in the options dialog.
+		m_site->setSetting("login/type", "oauth2", "url");
+		m_site->syncSettings();
+		m_site->loadConfig();
+		checkLogin();
+	});
+	window->open();
+}
+#endif
 
 void SourcesSettingsWindow::loginTested(Site *site, Site::LoginResult result)
 {
@@ -276,7 +329,7 @@ void SourcesSettingsWindow::loginTested(Site *site, Site::LoginResult result)
 
 void SourcesSettingsWindow::setLoginStatus(const QString &msg)
 {
-	const QString italic = QStringLiteral("<i>%1</li>").arg(msg);
+	const QString italic = QStringLiteral("<i>%1</i>").arg(msg);
 	ui->labelTestLogin->setText(italic);
 }
 
