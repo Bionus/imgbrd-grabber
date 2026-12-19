@@ -68,6 +68,9 @@ TEST_CASE("Repair missing sidecars")
 	settings->setArrayIndex(1);
 	settings->setValue("key", "XMP:Description");
 	settings->setValue("value", "javascript:width + 'x' + height");
+	settings->setArrayIndex(2);
+	settings->setValue("key", "XMP:Title");
+	settings->setValue("value", "%gallery.name% %gallery.id% %gallery.date:format=yyyy-MM% %gallery.position:length=3%-%gallery.count:length=3%");
 	settings->endArray();
 	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
 	REQUIRE_FALSE(QFile::exists(sidecar));
@@ -79,9 +82,11 @@ TEST_CASE("Repair missing sidecars")
 	entry.md5 = md5;
 	entry.website = "danbooru.donmai.us";
 	entry.id = "123";
+	entry.gallery = { "456", "Album", QDateTime::fromString("2025-01-01T00:15:00+09:00", Qt::ISODate), 3, 12 };
 	entry.allTags = QStringList { "firsttag" };
 	REQUIRE(profile->metadataDatabase()->save(entry));
 	entry.website = "other.example";
+	entry.gallery.name = "Unrelated";
 	entry.allTags = QStringList { "secondtag" };
 	REQUIRE(profile->metadataDatabase()->save(entry));
 
@@ -100,6 +105,8 @@ TEST_CASE("Repair missing sidecars")
 	REQUIRE(content.contains("firsttag"));
 	REQUIRE(content.contains("secondtag"));
 	REQUIRE(content.contains("3x2"));
+	REQUIRE(content.contains("Album 456 2025-01 003-012"));
+	REQUIRE_FALSE(content.contains("Unrelated"));
 	REQUIRE(scan().isEmpty());
 	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
 	QFile media(path);

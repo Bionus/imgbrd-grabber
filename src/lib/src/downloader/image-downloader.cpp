@@ -385,6 +385,32 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 	return ret;
 }
 
+// A previously saved post may first reveal its gallery on a later download.
+// Only complete the matching database row, independently of the file refresh settings.
+void ImageDownloader::fillMissingGallery(const QStringList &paths) const
+{
+	if (m_force || !m_postSave || m_size == Image::Size::Thumbnail || m_image->id() == 0
+		|| !m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool()) {
+		return;
+	}
+
+	const GalleryMetadata gallery = m_image->galleryMetadata();
+	if (gallery.isEmpty() || m_image->md5().isEmpty()) {
+		return;
+	}
+
+	MetadataDatabase *database = m_profile->metadataDatabase();
+	if (!database) {
+		return;
+	}
+	for (const QString &path : paths) {
+		if (QFileInfo(path).isFile() && containsImage(path)) {
+			database->fillMissingGallery(m_image->md5(), m_image->parentSite()->url(), QString::number(m_image->id()), gallery);
+			return;
+		}
+	}
+}
+
 /**
  * Update the metadata of the given existing files, if enabled in the settings or if their sidecar file is missing.
  */
@@ -393,6 +419,7 @@ ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QS
 	bool sidecarOnly = false;
 	const QStringList toUpdate = metadataToUpdate(paths, &sidecarOnly);
 	if (toUpdate.isEmpty()) {
+		fillMissingGallery(paths);
 		return MetadataUpdate::Skipped;
 	}
 

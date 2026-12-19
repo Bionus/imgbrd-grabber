@@ -112,6 +112,57 @@ TEST_CASE("MetadataDatabase")
 		REQUIRE(database.get(md5)[0].date == date);
 	}
 
+	SECTION("Gallery data belongs to one post and retains the source calendar date")
+	{
+		MetadataDatabase database("tests/resources/metadata-test.sqlite");
+		auto page = danbooru;
+		page.gallery = { "9007199254740993", "Album", QDateTime::fromString("2025-01-01T00:15:00.123+09:00", Qt::ISODateWithMs), 3, 12 };
+		REQUIRE(database.save(page));
+		const auto entries = database.get(md5);
+		REQUIRE(entries[0] == page);
+		REQUIRE(entries[0].gallery.date.toString(Qt::ISODateWithMs) == "2025-01-01T00:15:00.123+09:00");
+		REQUIRE(entries[1].gallery.isEmpty());
+
+		REQUIRE(database.save(danbooru));
+		REQUIRE(database.get(md5)[0].gallery == page.gallery);
+		auto partial = danbooru;
+		partial.gallery.count = 13;
+		REQUIRE(database.save(partial));
+		page.gallery.count = 13;
+		REQUIRE(database.get(md5)[0].gallery == page.gallery);
+
+		// Moving to another gallery must not carry over the first one's date or position.
+		partial.gallery.id = "789";
+		REQUIRE(database.save(partial));
+		REQUIRE(database.get(md5)[0].gallery == partial.gallery);
+	}
+
+	SECTION("An otherwise skipped post only fills missing fields for the matching gallery")
+	{
+		MetadataDatabase database("tests/resources/metadata-test.sqlite");
+		auto stored = danbooru;
+		stored.gallery.id = "42";
+		stored.gallery.name = "Original";
+		stored.updatedAt = QDateTime::fromString("2020-05-01T00:00:00Z", Qt::ISODate);
+		REQUIRE(database.save(stored));
+		GalleryMetadata found { "43", "Other", stored.updatedAt, 2, 5 };
+		REQUIRE_FALSE(database.fillMissingGallery(md5, stored.website, stored.id, found));
+		found.id = "42";
+		REQUIRE_FALSE(database.fillMissingGallery(other.md5, stored.website, stored.id, found));
+		REQUIRE_FALSE(database.fillMissingGallery(md5, gelbooru.website, stored.id, found));
+		REQUIRE_FALSE(database.fillMissingGallery(md5, stored.website, "123", found));
+		REQUIRE(database.fillMissingGallery(md5, stored.website, stored.id, found));
+		REQUIRE_FALSE(database.fillMissingGallery(md5, stored.website, stored.id, found));
+		const auto entries = database.get(md5);
+		stored.gallery.fillMissing(found);
+		REQUIRE(entries[0] == stored);
+		REQUIRE(entries[0].gallery.name == "Original");
+		REQUIRE(entries[0].gallery.position == 2);
+		REQUIRE(entries[0].updatedAt == stored.updatedAt);
+		REQUIRE(entries[1] == gelbooru);
+		REQUIRE(database.count() == 3);
+	}
+
 	SECTION("It adds the missing columns to databases created by older versions")
 	{
 		const QString oldPath = "tests/resources/metadata-old-test.sqlite";
@@ -133,12 +184,15 @@ TEST_CASE("MetadataDatabase")
 		REQUIRE(entries.count() == 1);
 		REQUIRE(entries[0].allTags == QStringList("tag 5"));
 		REQUIRE(!entries[0].date.isValid());
+		REQUIRE(entries[0].gallery.isEmpty());
 
 		const QDateTime date(QDate(2020, 5, 6), QTime(7, 8, 9), Qt::UTC);
 		entries[0].date = date;
+		entries[0].gallery = { "321", "Older database", date, 1, 4 };
 		entries[0].tags.insert("lore", { "tag 6" });
 		REQUIRE(database.save(entries[0]));
 		REQUIRE(database.get(md5)[0].date == date);
+		REQUIRE(database.get(md5)[0].gallery == entries[0].gallery);
 		REQUIRE(database.get(md5)[0].tags.value("lore") == QStringList("tag 6"));
 	}
 

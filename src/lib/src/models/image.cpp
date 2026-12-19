@@ -1008,7 +1008,14 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 	// The known sources may have changed since the tokens were generated
 	refreshTokens();
 
-	const auto &tokens = this->tokens(m_profile);
+	// Only read stored gallery data when there is a property to write.
+	QMap<QString, Token> tokens;
+	const auto expand = [&](const QString &format) {
+		if (tokens.isEmpty()) {
+			tokens = metadataTokens();
+		}
+		return Filename(format).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
+	};
 	bool ok = true;
 
 	#ifdef WIN_FILE_PROPS
@@ -1027,7 +1034,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				clearAllWindowsProperties(path);
 			}
 			for (const auto &pair : metadataPropsys) {
-				const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
+				const QStringList values = expand(pair.second);
 				if (!values.isEmpty()) {
 					setWindowsProperty(path, pair.first, values.first());
 				}
@@ -1042,7 +1049,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 		QMap<QString, QString> metadata;
 		const auto metadataExiftool = getMetadataExiftool(m_settings);
 		for (const auto &pair : metadataExiftool) {
-			const QStringList values = Filename(pair.second).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
+			const QStringList values = expand(pair.second);
 			if (!values.isEmpty()) {
 				metadata.insert(pair.first, values.first());
 			}
@@ -1366,6 +1373,59 @@ QDateTime Image::fileDate(Profile *profile) const
 	return {};
 }
 
+GalleryMetadata Image::galleryMetadata() const
+{
+	// A source can mark a standalone image as a one-page work. Its search position is unrelated.
+	const Image *gallery = m_parentGallery.data();
+	if (!gallery && !m_isGallery && m_galleryCount == 1) {
+		gallery = this;
+	}
+	if (!gallery) {
+		return {};
+	}
+
+	GalleryMetadata result;
+	if (gallery->id() > 0) {
+		result.id = QString::number(gallery->id());
+	}
+	result.name = gallery->name();
+	result.date = gallery->createdAt();
+	result.position = gallery == this ? 1 : qMax(0, m_position);
+	result.count = qMax(0, gallery->m_galleryCount);
+	return result;
+}
+
+// Metadata updates and offline sidecar repair may have only a post ID and MD5.
+// Keep filename generation independent of whether the post has been saved before.
+QMap<QString, Token> Image::metadataTokens() const
+{
+	auto result = tokens(m_profile);
+	if (!m_settings->value("Save/MetadataDatabase", false).toBool() || !m_id) {
+		return result;
+	}
+
+	const auto sources = knownSources(m_profile);
+	for (const MetadataDatabaseEntry &source : sources) {
+		if (source.website != m_parentSite->url() || source.id != QString::number(m_id) || source.gallery.isEmpty()) {
+			continue;
+		}
+		const GalleryMetadata &gallery = source.gallery;
+		auto fields = result.value("gallery").value<QMap<QString, Token>>();
+		if (!gallery.id.isEmpty()) {
+			fields.insert("id", Token(gallery.id.toULongLong()));
+		}
+		fields.insert("name", Token(gallery.name));
+		if (gallery.date.isValid()) {
+			fields.insert("date", Token(gallery.date));
+		}
+		fields.insert("position", gallery.position > 0 ? Token(gallery.position) : Token(""));
+		fields.insert("count", gallery.count > 0 ? Token(gallery.count) : Token(""));
+		result.insert("gallery", Token(QVariant::fromValue(fields)));
+		break;
+	}
+	return result;
+}
+
 /**
  * Build the metadata database entry for this image, using the current site as source.
  */
@@ -1377,6 +1437,7 @@ MetadataDatabaseEntry Image::metadataDatabaseEntry() const
 	entry.id = m_id > 0 ? QString::number(m_id) : QString();
 	entry.rating = m_data.value("rating").toString();
 	entry.date = m_data.value("date").toDateTime();
+	entry.gallery = galleryMetadata();
 
 	for (const Tag &tag : m_tags) {
 		QString type = tag.type().name();
@@ -1411,6 +1472,7 @@ QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
 				if (entry.website == current.website && entry.id == current.id) {
 					// Don't lose a known date or tag types if they are missing from the current data
 					MetadataDatabaseEntry updated = current;
+					updated.gallery.fillMissing(entry.gallery);
 					if (!updated.date.isValid()) {
 						updated.date = entry.date;
 					}

@@ -43,6 +43,7 @@ class ImageDownloader : public QObject
 		QList<ImageSaveResult> afterTemporarySave(Image::SaveResult saveResult);
 		bool shouldUpdateMetadata(const QStringList &paths = {}) const;
 		bool containsImage(const QString &path) const;
+		void fillMissingGallery(const QStringList &paths) const;
 		QStringList metadataToUpdate(const QStringList &paths, bool *sidecarOnly = nullptr) const;
 
 		enum class MetadataUpdate
