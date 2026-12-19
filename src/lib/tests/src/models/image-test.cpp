@@ -471,41 +471,61 @@ TEST_CASE("Image")
 		profile->removeFavorite(fav);
 	}
 
-	SECTION("Serialization")
-	{
-		QJsonObject json;
-		img->write(json);
-
-		Image dest(profile);
-		dest.read(json, profile->getSites());
-
-		REQUIRE(dest.id() == img->id());
-		REQUIRE(dest.md5() == img->md5());
-		REQUIRE(dest.fileSize() == img->fileSize());
-
-		REQUIRE(dest.url() == img->url());
-		REQUIRE(dest.url(Image::Size::Sample) == img->url(Image::Size::Sample));
-		REQUIRE(dest.url(Image::Size::Thumbnail) == img->url(Image::Size::Thumbnail));
-	}
-
-	SECTION("Serialization of gallery information")
-	{
-		details["position"] = "7";
-		details["gallery_count"] = "42";
-		img = ImageFactory::build(site, details, profile);
-
-		QJsonObject json;
-		img->write(json);
-
-		Image dest(profile);
-		REQUIRE(dest.read(json, profile->getSites()));
-
-		REQUIRE(dest.galleryCount() == 42);
-		REQUIRE(dest.tokens(profile)["position"].value().toInt() == 7);
-	}
-
 	SECTION("Known sources tokens")
 	{
+		SECTION("Gallery metadata uses the parent date and the image position")
+		{
+			settings->setValue("Save/MetadataDatabase", true);
+			const QMap<QString, QString> parent {
+				{ "type", "gallery" }, { "id", "789" }, { "name", "A &amp; B" }, { "position", "16" },
+				{ "gallery_count", "12" }, { "date", "2025-01-01T00:15:00+09:00" }
+			};
+			details["position"] = "3";
+			img = ImageFactory::build(site, details, profile);
+			img->setParentGallery(ImageFactory::build(site, parent, profile));
+			const Image copy(*img);
+			const auto entry = copy.metadataDatabaseEntry();
+			REQUIRE(entry.gallery.id == "789");
+			REQUIRE(entry.gallery.name == "A & B");
+			REQUIRE(entry.gallery.date != entry.date);
+			REQUIRE(entry.gallery.position == 3);
+			REQUIRE(entry.gallery.count == 12);
+			img->saveToMetadataDatabase();
+
+			// A later search outside the gallery can still write the same metadata.
+			auto standalone = ImageFactory::build(site, details, profile);
+			REQUIRE(standalone->galleryMetadata().isEmpty());
+			REQUIRE_FALSE(standalone->tokens(profile).contains("gallery"));
+			const Filename format("%gallery.date:format=yyyy%/%gallery.date:format=MM%/%gallery.id%/%gallery.position:length=3%-%gallery.count:length=3% %gallery.name%");
+			REQUIRE(format.path(standalone->metadataTokens(), profile, "", 0, Filename::Complex) == QStringList("2025/01/789/003-012 A & B"));
+			standalone->saveToMetadataDatabase();
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).first().gallery == entry.gallery);
+
+			// A different parent has no date, page count or page position. Its search rank must not leak in.
+			details.remove("position");
+			auto other = ImageFactory::build(site, details, profile);
+			other->setParentGallery(ImageFactory::build(site, { { "type", "gallery" }, { "id", "456" }, { "position", "16" } }, profile));
+			const Filename conditional("%gallery.id%<%gallery.date%><%gallery.position%><%gallery.count%>");
+			REQUIRE(conditional.path(other->metadataTokens(), profile) == QStringList("456"));
+
+			settings->setValue("Save/MetadataDatabase", false);
+			REQUIRE_FALSE(standalone->metadataTokens().contains("gallery"));
+		}
+
+		SECTION("A single-image work uses its own data and always starts at one")
+		{
+			details["position"] = "19";
+			details["gallery_count"] = "1";
+			details["name"] = "Single";
+			img = ImageFactory::build(site, details, profile);
+			const auto entry = img->metadataDatabaseEntry();
+			REQUIRE(entry.gallery.id == entry.id);
+			REQUIRE(entry.gallery.name == "Single");
+			REQUIRE(entry.gallery.date == entry.date);
+			REQUIRE(entry.gallery.position == 1);
+			REQUIRE(entry.gallery.count == 1);
+		}
+
 		SECTION("Without the metadata database")
 		{
 			img = ImageFactory::build(site, details, profile);
@@ -750,6 +770,39 @@ TEST_CASE("Image")
 		REQUIRE(!img->createdAt().isValid());
 		REQUIRE(!img->tokens(profile).contains("date"));
 		REQUIRE(img->token<QString>("date_raw") == QString("not a date"));
+	}
+
+	SECTION("Serialization")
+	{
+		QJsonObject json;
+		img->write(json);
+
+		Image dest(profile);
+		dest.read(json, profile->getSites());
+
+		REQUIRE(dest.id() == img->id());
+		REQUIRE(dest.md5() == img->md5());
+		REQUIRE(dest.fileSize() == img->fileSize());
+
+		REQUIRE(dest.url() == img->url());
+		REQUIRE(dest.url(Image::Size::Sample) == img->url(Image::Size::Sample));
+		REQUIRE(dest.url(Image::Size::Thumbnail) == img->url(Image::Size::Thumbnail));
+	}
+
+	SECTION("Serialization of gallery information")
+	{
+		details["position"] = "7";
+		details["gallery_count"] = "42";
+		img = ImageFactory::build(site, details, profile);
+
+		QJsonObject json;
+		img->write(json);
+
+		Image dest(profile);
+		REQUIRE(dest.read(json, profile->getSites()));
+
+		REQUIRE(dest.galleryCount() == 42);
+		REQUIRE(dest.tokens(profile)["position"].value().toInt() == 7);
 	}
 
 	SECTION("Default tokens")

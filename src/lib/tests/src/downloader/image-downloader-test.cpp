@@ -910,6 +910,49 @@ TEST_CASE("ImageDownloader")
 			QFile::remove(dest + ".xmp");
 		}
 
+		SECTION("Skipped downloads fill missing gallery data without refreshing the post")
+		{
+			const QString mode = GENERATE(QString("disabled"), QString("old"), QString("duplicate"), QString("collision"), QString("database off"));
+			CAPTURE(mode);
+			settings->setValue("Save/MetadataDatabase", mode != "database off");
+			settings->setValue("Save/MetadataUpdateExisting", mode != "disabled");
+			settings->setValue("Save/MetadataRefresh", mode == "old");
+			settings->setValue("Save/md5DuplicatesSameDir", "ignore");
+			settings->setValue("Save/md5Duplicates", "ignore");
+			auto img = createImage(profile, site, false, QDateTime::currentDateTime().addDays(-30));
+			auto stored = img->metadataDatabaseEntry();
+			stored.rating = "keep";
+			stored.allTags = QStringList { "preserved" };
+			REQUIRE(profile->metadataDatabase()->save(stored));
+			const QMap<QString, QString> parent {
+				{ "type", "gallery" }, { "id", "987" }, { "name", "Album" }, { "gallery_count", "8" }
+			};
+			img->setParentGallery(ImageFactory::build(site, parent, profile));
+			QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
+
+			const bool duplicate = mode == "duplicate";
+			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
+			const QString path = duplicate ? QDir::toNativeSeparators("tests/resources/tmp/other.jpg") : dest;
+			if (mode == "collision") {
+				REQUIRE(QFile::copy("tests/resources/image_1x1.png", path));
+			} else {
+				createExisting(path);
+			}
+			const QDateTime modified = QFileInfo(path).lastModified();
+			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
+			const auto result = duplicate ? Image::SaveResult::AlreadyExistsMd5 : Image::SaveResult::AlreadyExistsDisk;
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, result }}, !duplicate, false, false, false);
+			REQUIRE(detailsSpy.count() == 0);
+			REQUIRE(QFileInfo(path).lastModified() == modified);
+			REQUIRE_FALSE(QFile::exists(path + ".xmp"));
+			if (mode != "collision" && mode != "database off") {
+				stored.gallery = img->galleryMetadata();
+				REQUIRE(stored.gallery.count == 8);
+			}
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).first() == stored);
+			REQUIRE(QFile::remove(path));
+		}
+
 		SECTION("Refreshing posts without a date uses the file date for the maximum age")
 		{
 			const bool recent = GENERATE(false, true);

@@ -69,7 +69,7 @@ Choose **Tools > Repair missing sidecars**. The **Folder** field starts with you
 
 Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
 
-Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions and gallery positions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
+Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
 
 The tool leaves the media and existing sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
 
@@ -104,7 +104,11 @@ Note that this does not run commands or write log files again.
 
 ## Metadata database
 
-If you check "Keep a database of the metadata of all the sources of each file", Grabber will store the tags of every file it saves or updates in a `metadata.sqlite` file in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
+If you check "Keep a database of the metadata of all the sources of each file", Grabber stores post and gallery information in `metadata.sqlite` in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
+
+Metadata templates and **Repair missing sidecars** can use `%gallery.id%`, `%gallery.name%`, `%gallery.date%`, `%gallery.position%` and `%gallery.count%` when available. The position starts at 1. The gallery date keeps its original UTC offset, so `%gallery.date:format=yyyy%/%gallery.date:format=MM%` gives the same year and month during offline repair. A missing gallery date stays empty.
+
+Grabber adds the gallery columns to existing databases automatically. When a later download finds the same file, website and post with more gallery information, Grabber fills in the missing fields even if it skips the file or the post is too old to refresh. This step leaves the media, existing XMP files and other post data alone. It uses the gallery information available during the download and makes no extra requests.
 
 Some websites supply tags or a date only on the post details page. Grabber loads those details for the database even if your filename and metadata templates do not use them. If the request fails, **Save As** in the viewer can still copy local media. Grabber keeps the previous database record and uses its tags for merged tokens when the search result has none.
 
@@ -118,7 +122,7 @@ This allows using tokens that combine the information of all the websites a file
 
 For example, downloading the same image from Danbooru then Gelbooru with the Exiftool property `XMP:Subject` set to `%merged_all%` will write the tags of both websites in the second file's metadata.
 
-The `metadata` table contains the following columns: `md5`, `website`, `item` (the image ID on that website), `rating`, `date` (the post date on that website, in ISO 8601 UTC), `artist`, `copyright`, `character`, `model`, `species`, `meta`, `general`, `contributor`, `photo_set`, `lore`, `tags` (all tags, including types without a column and untyped ones) and `updated_at`. Tag columns are stored as JSON arrays.
+The `metadata` table stores `md5`, `website`, `item` (the image ID on that website), `rating`, `date` (the post date on that website, in ISO 8601 UTC), `gallery_id`, `gallery_name`, `gallery_date`, `gallery_position`, `gallery_count`, `artist`, `copyright`, `character`, `model`, `species`, `meta`, `general`, `contributor`, `photo_set`, `lore`, `tags` (all tags, including types without a column and untyped ones) and `updated_at`. Tag columns are stored as JSON arrays.
 
 
 ## File date

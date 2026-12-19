@@ -9,6 +9,7 @@
 
 
 const QStringList MetadataDatabase::TagTypes { "artist", "copyright", "character", "model", "species", "meta", "general", "contributor", "photo_set", "lore" };
+static const QStringList galleryColumns { "gallery_id", "gallery_name", "gallery_date", "gallery_position", "gallery_count" };
 
 
 static QString toJson(const QStringList &list)
@@ -27,6 +28,38 @@ static QStringList fromJson(const QString &json)
 }
 
 
+bool GalleryMetadata::isEmpty() const
+{
+	return id.isEmpty() && name.isEmpty() && !date.isValid() && position <= 0 && count <= 0;
+}
+
+void GalleryMetadata::fillMissing(const GalleryMetadata &other)
+{
+	if (!id.isEmpty() && !other.id.isEmpty() && id != other.id) {
+		return;
+	}
+	if (id.isEmpty()) {
+		id = other.id;
+	}
+	if (name.isEmpty()) {
+		name = other.name;
+	}
+	if (!date.isValid()) {
+		date = other.date;
+	}
+	if (position <= 0) {
+		position = other.position;
+	}
+	if (count <= 0) {
+		count = other.count;
+	}
+}
+
+bool operator==(const GalleryMetadata &lhs, const GalleryMetadata &rhs)
+{
+	return lhs.id == rhs.id && lhs.name == rhs.name && lhs.date == rhs.date && lhs.position == rhs.position && lhs.count == rhs.count;
+}
+
 bool operator==(const MetadataDatabaseEntry &lhs, const MetadataDatabaseEntry &rhs)
 {
 	return lhs.md5 == rhs.md5
@@ -34,6 +67,7 @@ bool operator==(const MetadataDatabaseEntry &lhs, const MetadataDatabaseEntry &r
 		&& lhs.id == rhs.id
 		&& lhs.rating == rhs.rating
 		&& lhs.date == rhs.date
+		&& lhs.gallery == rhs.gallery
 		&& lhs.tags == rhs.tags
 		&& lhs.allTags == rhs.allTags;
 }
@@ -53,6 +87,7 @@ MetadataDatabase::~MetadataDatabase()
 	m_getQuery = QSqlQuery();
 	m_existsQuery = QSqlQuery();
 	m_saveQuery = QSqlQuery();
+	m_fillGalleryQuery = QSqlQuery();
 	m_deleteQuery = QSqlQuery();
 	m_countQuery = QSqlQuery();
 
@@ -78,9 +113,14 @@ bool MetadataDatabase::load()
 	}
 
 	// Create the DB schema if necessary
-	QStringList tagColumns;
-	for (const QString &type : TagTypes) {
-		tagColumns.append("\"" + type + "\" TEXT");
+	const auto columnDefinition = [](const QString &column) {
+		const QString type = column == "gallery_position" || column == "gallery_count" ? "INTEGER" : "TEXT";
+		return QStringLiteral("\"%1\" %2").arg(column, type);
+	};
+	const QStringList metadataColumns = QStringList { "date" } + TagTypes + galleryColumns;
+	QStringList definitions;
+	for (const QString &column : metadataColumns) {
+		definitions.append(columnDefinition(column));
 	}
 	const QString createSql = QStringLiteral("CREATE TABLE IF NOT EXISTS metadata ("
 		"id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -88,12 +128,11 @@ bool MetadataDatabase::load()
 		"website TEXT NOT NULL, "
 		"item TEXT NOT NULL, "
 		"rating TEXT, "
-		"\"date\" TEXT, "
 		"%1, "
 		"tags TEXT, "
 		"updated_at TEXT, "
 		"UNIQUE(md5, website, item)"
-		")").arg(tagColumns.join(", "));
+		")").arg(definitions.join(", "));
 	QSqlQuery createQuery(m_database);
 	if (!createQuery.exec(createSql)) {
 		log(QStringLiteral("Could not create metadata database schema: %1").arg(createQuery.lastError().text()), Logger::Error);
@@ -102,12 +141,12 @@ bool MetadataDatabase::load()
 
 	// Add the columns missing from databases created by older versions
 	const QSqlRecord existingColumns = m_database.record(QStringLiteral("metadata"));
-	for (const QString &column : QStringList { "date" } + TagTypes) {
+	for (const QString &column : metadataColumns) {
 		if (existingColumns.contains(column)) {
 			continue;
 		}
 		QSqlQuery alterQuery(m_database);
-		if (!alterQuery.exec(QStringLiteral("ALTER TABLE metadata ADD COLUMN \"%1\" TEXT").arg(column))) {
+		if (!alterQuery.exec(QStringLiteral("ALTER TABLE metadata ADD COLUMN %1").arg(columnDefinition(column)))) {
 			log(QStringLiteral("Could not add the %1 column to the metadata database: %2").arg(column, alterQuery.lastError().text()), Logger::Error);
 			return false;
 		}
@@ -127,6 +166,7 @@ bool MetadataDatabase::load()
 		columns.append("\"" + type + "\"");
 	}
 	columns.append({ "tags", "updated_at" });
+	columns.append(galleryColumns);
 	static const QStringList uniqueKey { "md5", "website", "item" };
 	QStringList placeholders;
 	QStringList updates;
@@ -135,6 +175,9 @@ bool MetadataDatabase::load()
 		if (column == QLatin1String("\"date\"")) {
 			// Don't lose a known date if it is missing from the new data
 			updates.append(column + " = COALESCE(NULLIF(excluded." + column + ", ''), " + column + ")");
+		} else if (galleryColumns.contains(column)) {
+			// A partial refresh can supply just one field. Never mix two different galleries.
+			updates.append(QStringLiteral("%1 = CASE WHEN gallery_id <> excluded.gallery_id THEN excluded.%1 ELSE COALESCE(excluded.%1, %1) END").arg(column));
 		} else if (!uniqueKey.contains(column)) {
 			updates.append(column + " = excluded." + column);
 		}
@@ -146,6 +189,15 @@ bool MetadataDatabase::load()
 	m_existsQuery.prepare(QStringLiteral("SELECT 1 FROM metadata WHERE website = ? AND item = ? AND (? = 0 OR md5 = ?) LIMIT 1"));
 	m_saveQuery = QSqlQuery(m_database);
 	m_saveQuery.prepare(QStringLiteral("INSERT INTO metadata (%1) VALUES (%2) ON CONFLICT(md5, website, item) DO UPDATE SET %3").arg(columns.join(", "), placeholders.join(", "), updates.join(", ")));
+	// A skipped download can complete an existing row without refreshing the post or creating a new one.
+	QStringList assignments, missing;
+	for (const QString &column : galleryColumns) {
+		assignments.append(QStringLiteral("%1 = COALESCE(%1, :%1)").arg(column));
+		missing.append(QStringLiteral("(%1 IS NULL AND :%1 IS NOT NULL)").arg(column));
+	}
+	m_fillGalleryQuery = QSqlQuery(m_database);
+	m_fillGalleryQuery.prepare(QStringLiteral("UPDATE metadata SET %1 WHERE md5 = :md5 AND website = :website AND item = :item "
+		"AND (gallery_id IS NULL OR :gallery_id IS NULL OR gallery_id = :gallery_id) AND (%2)").arg(assignments.join(", "), missing.join(" OR ")));
 	m_deleteQuery = QSqlQuery(m_database);
 	m_deleteQuery.prepare(QStringLiteral("DELETE FROM metadata WHERE md5 = ?"));
 	m_countQuery = QSqlQuery(m_database);
@@ -158,6 +210,38 @@ bool MetadataDatabase::load()
 bool MetadataDatabase::isLoaded() const
 {
 	return m_loaded;
+}
+
+// Keep the source offset so a gallery near midnight stays in the same year/month during offline repair.
+static QVariantList galleryValues(const GalleryMetadata &gallery)
+{
+	return {
+		gallery.id.isEmpty() ? QVariant() : QVariant(gallery.id),
+		gallery.name.isEmpty() ? QVariant() : QVariant(gallery.name),
+		gallery.date.isValid() ? QVariant(gallery.date.toOffsetFromUtc(gallery.date.offsetFromUtc()).toString(Qt::ISODateWithMs)) : QVariant(),
+		gallery.position > 0 ? QVariant(gallery.position) : QVariant(),
+		gallery.count > 0 ? QVariant(gallery.count) : QVariant()
+	};
+}
+
+bool MetadataDatabase::fillMissingGallery(const QString &md5, const QString &website, const QString &id, const GalleryMetadata &gallery)
+{
+	if (md5.isEmpty() || website.isEmpty() || id.isEmpty() || gallery.isEmpty() || !load()) {
+		return false;
+	}
+
+	m_fillGalleryQuery.bindValue(":md5", md5);
+	m_fillGalleryQuery.bindValue(":website", website);
+	m_fillGalleryQuery.bindValue(":item", id);
+	const auto values = galleryValues(gallery);
+	for (int i = 0; i < galleryColumns.size(); ++i) {
+		m_fillGalleryQuery.bindValue(":" + galleryColumns[i], values[i]);
+	}
+	if (!m_fillGalleryQuery.exec()) {
+		log(QStringLiteral("Error updating gallery metadata: %1").arg(m_fillGalleryQuery.lastError().text()), Logger::Error);
+		return false;
+	}
+	return m_fillGalleryQuery.numRowsAffected() > 0;
 }
 
 bool MetadataDatabase::save(const MetadataDatabaseEntry &entry)
@@ -177,6 +261,9 @@ bool MetadataDatabase::save(const MetadataDatabaseEntry &entry)
 	}
 	m_saveQuery.bindValue(i++, toJson(entry.allTags));
 	m_saveQuery.bindValue(i++, (entry.updatedAt.isValid() ? entry.updatedAt : QDateTime::currentDateTimeUtc()).toString(Qt::ISODate));
+	for (const QVariant &value : galleryValues(entry.gallery)) {
+		m_saveQuery.bindValue(i++, value);
+	}
 
 	if (!m_saveQuery.exec()) {
 		log(QStringLiteral("Error saving metadata to the database: %1").arg(m_saveQuery.lastError().text()), Logger::Error);
@@ -211,6 +298,11 @@ QList<MetadataDatabaseEntry> MetadataDatabase::get(const QString &md5)
 		if (!date.isEmpty()) {
 			entry.date = QDateTime::fromString(date, Qt::ISODateWithMs);
 		}
+		entry.gallery.id = m_getQuery.value(record.indexOf("gallery_id")).toString();
+		entry.gallery.name = m_getQuery.value(record.indexOf("gallery_name")).toString();
+		entry.gallery.date = QDateTime::fromString(m_getQuery.value(record.indexOf("gallery_date")).toString(), Qt::ISODateWithMs);
+		entry.gallery.position = m_getQuery.value(record.indexOf("gallery_position")).toInt();
+		entry.gallery.count = m_getQuery.value(record.indexOf("gallery_count")).toInt();
 		for (const QString &type : TagTypes) {
 			const QStringList tags = fromJson(m_getQuery.value(record.indexOf(type)).toString());
 			if (!tags.isEmpty()) {

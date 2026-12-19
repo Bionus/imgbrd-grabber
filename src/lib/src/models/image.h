@@ -20,6 +20,7 @@ class QDateTime;
 class QPixmap;
 class QSettings;
 class Site;
+struct GalleryMetadata;
 struct MetadataDatabaseEntry;
 
 class Image : public QObject, public Downloadable
@@ -123,6 +124,8 @@ class Image : public QObject, public Downloadable
 		bool needsMetadataDetails() const;
 		void saveToMetadataDatabase(bool metadataWritten = true);
 		QString onlySidecarPath(const QString &path) const;
+		GalleryMetadata galleryMetadata() const;
+		QMap<QString, Token> metadataTokens() const;
 		MetadataDatabaseEntry metadataDatabaseEntry() const;
 		QList<MetadataDatabaseEntry> knownSources(Profile *profile) const;
 		QDateTime originalDate(Profile *profile) const;
