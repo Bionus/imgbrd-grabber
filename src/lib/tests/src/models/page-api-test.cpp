@@ -104,7 +104,7 @@ TEST_CASE("PageApi")
 		QTemporaryFile challenge;
 		REQUIRE(challenge.open());
 		challenge.write("<!DOCTYPE html><html lang='en'><title>example.org | Verification</title>"
-						"<div id='challenge-prompt'><input id='challenge-checkbox'></div></html>");
+			"<div id='challenge-prompt'><input id='challenge-checkbox'></div></html>");
 		challenge.close();
 		CustomNetworkAccessManager::NextFiles.enqueue(challenge.fileName());
 		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/danbooru.donmai.us/results.xml");
