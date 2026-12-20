@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QTimer>
+#include <QUrl>
 
 
 namespace Ui
@@ -12,7 +13,6 @@ namespace Ui
 
 
 class QWidget;
-class QUrl;
 class Site;
 
 class WebViewWindow : public QDialog
@@ -57,7 +57,7 @@ class WebViewWindow : public QDialog
 
 	private:
 		Ui::WebViewWindow *ui;
-		Site *m_site = nullptr;
+		Site *m_site;
 		QTimer m_saveCookies;
 		QStringList m_cookies;
 };
