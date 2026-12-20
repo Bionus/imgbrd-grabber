@@ -1581,6 +1581,12 @@ void Image::setSavePath(const QString &path, Size size)
 QString Image::savePath(Size size) const
 { return m_sizes[size]->savePath(); }
 
+Image::Size Image::preferredDownloadSize() const
+{
+	const bool getOriginals = m_settings->value("Save/downloadoriginals", true).toBool();
+	return getOriginals || url(Size::Sample).isEmpty() ? Size::Full : Size::Sample;
+}
+
 Image::Size Image::preferredDisplaySize() const
 {
 	const bool getOriginals = m_settings->value("Save/downloadoriginals", true).toBool();
@@ -1755,11 +1761,51 @@ QList<QStrP> Image::detailsData() const
 
 QString Image::md5() const
 {
-	if (m_md5.isEmpty()) {
-		return md5forced();
+	if (!m_md5.isEmpty()) {
+		return m_md5;
 	}
-	return m_md5;
+	return m_metadataMd5.isEmpty() ? md5forced() : m_metadataMd5;
 }
+
+// Keep a local match separate from the source MD5 serialized with the image.
+void Image::clearMetadataMd5()
+{
+	if (!m_metadataMd5.isEmpty()) {
+		m_metadataMd5.clear();
+		refreshTokens();
+	}
+}
+
+void Image::restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination)
+{
+	clearMetadataMd5();
+	if (size != Size::Full || !m_id || m_isGallery || !m_settings->value("Save/MetadataDatabase", false).toBool() || !md5().isEmpty()) {
+		return;
+	}
+
+	MetadataDatabase *database = m_profile->metadataDatabase();
+	if (!database) {
+		return;
+	}
+	m_metadataMd5 = database->md5ForPost(m_parentSite->url(), QString::number(m_id), galleryMetadata());
+	if (m_metadataMd5.isEmpty()) {
+		return;
+	}
+	refreshTokens();
+
+	// A retained MD5 for a deleted file is not evidence of a local copy.
+	for (const QString &path : m_profile->md5Exists(m_metadataMd5)) {
+		if (QFileInfo(path).isFile()) {
+			return;
+		}
+	}
+
+	// An unregistered destination can only be checked after expanding %md5%.
+	if (!matchesDestination || !matchesDestination()) {
+		clearMetadataMd5();
+	}
+}
+
 QString Image::md5forced() const
 {
 	return m_sizes[Image::Size::Full]->md5();

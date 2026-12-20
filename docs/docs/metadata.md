@@ -87,7 +87,7 @@ Since tags mostly change shortly after a post is uploaded, you can also check "A
 | New post ID | Updated once | Updated once |
 | Previously recorded post ID | Skipped | Updated if the post is younger than the given number of days |
 
-Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement. For websites that don't provide the MD5 of their images, existing files can only be updated if your filename makes Grabber download the image first, for example with `%md5%`.
+Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement.
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
@@ -105,6 +105,12 @@ Note that this does not run commands or write log files again.
 ## Metadata database
 
 If you check "Keep a database of the metadata of all the sources of each file", Grabber stores post and gallery information in `metadata.sqlite` in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
+
+When a website such as Pixiv omits the MD5, Grabber can reuse the saved MD5 for an original image. Grabber looks up the website and post ID. For galleries, it also matches the gallery ID and the image's position within the gallery. The lookup must return exactly one MD5. A file registered for that MD5 must still exist, or the file at the expected destination must have the same MD5.
+
+This lets Grabber resolve `%md5%` filenames without downloading the image again, even when metadata updates are off. For example, if only image 5 of 30 failed to download, Grabber can skip the other 29 when you retry the gallery.
+
+If the file is in another location, your [duplicate file settings](duplicate-files.md) still apply. **Save** downloads a new copy, **Copy** uses the local file and **Don't save** skips it. If the website replaces an image under the same post ID and gallery position, Grabber may keep using the previous version until it learns of the change.
 
 Metadata templates and **Repair missing sidecars** can use `%gallery.id%`, `%gallery.name%`, `%gallery.date%`, `%gallery.position%` and `%gallery.count%` when available. The position starts at 1. The gallery date keeps its original UTC offset, so `%gallery.date:format=yyyy%/%gallery.date:format=MM%` gives the same year and month during offline repair. A missing gallery date stays empty.
 

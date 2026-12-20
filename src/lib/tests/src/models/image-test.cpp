@@ -5,6 +5,7 @@
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include "custom-network-access-manager.h"
 #include "downloader/extension-rotator.h"
 #include "filename/filename.h"
@@ -347,17 +348,16 @@ TEST_CASE("Image")
 			file.remove();
 		}
 
-		#ifdef Q_OS_WIN
-			SECTION("Error writing file to disk (Windows-only)")
-			{
-				const QString savePath = QDir::toNativeSeparators("Z:/../tests/resources/tmp/7331.jpg");
+		SECTION("Error when a file blocks the destination directory")
+		{
+			QTemporaryDir dir;
+			REQUIRE(dir.isValid());
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dir.filePath("blocked")));
+			const QString savePath = QDir::toNativeSeparators(dir.filePath("blocked/7331.jpg"));
 
-				img->setSavePath("tests/resources/image_1x1.png");
-				Image::SaveResult res = img->preSave(savePath, Image::Size::Full);
-
-				REQUIRE(res == Image::SaveResult::Error);
-			}
-		#endif
+			img->setSavePath("tests/resources/image_1x1.png");
+			REQUIRE(img->preSave(savePath, Image::Size::Full) == Image::SaveResult::Error);
+		}
 
 		SECTION("Destination file already exists on disk")
 		{
