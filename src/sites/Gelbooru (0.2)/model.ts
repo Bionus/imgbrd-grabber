@@ -56,13 +56,7 @@ function parseTagLinks(src: string): ITag[] {
 
 const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-function parseDetailsDate(src: string): string | undefined {
-    // Most Gelbooru 0.2 sites: "Posted: 2025-01-01 12:34:56"
-    const posted = src.match(/>Posted:\s*([^<]+)</i)?.[1];
-    if (posted) {
-        return posted;
-    }
-
+function parseRealbooruDate(src: string): string | undefined {
     // Realbooru: "Posted at Jan, 01 2025 by", with an optional time
     const match = src.match(/Posted at\s+([a-z]{3})[a-z]*\.?,?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2}))?/i);
     if (match) {
@@ -295,16 +289,19 @@ export const source: ISource = {
                     return baseUrl + "/index.php?page=post&s=view&id=" + id;
                 },
                 parse: (src: string): IParsedDetails => {
-                    let tags: ITag[] = Grabber.regexToTags('<li class="tag-type-(?<type>[^"]+)">(?:[^<]*(?:<span[^>]*>[^<]*)?<a[^>]*>[^<]*</a>(?:[^<]*</span>)?)*[^<]*<a[^>]*>(?<name>[^<]*)</a>[^<]*<span[^>]*>(?<count>\\d+)</span>[^<]*</li>', src);
-                    if (tags.length === 0) {
-                        tags = parseTagLinks(src);
-                    }
-                    return {
-                        tags,
+                    const details = {
+                        tags: Grabber.regexToTags('<li class="tag-type-(?<type>[^"]+)">(?:[^<]*(?:<span[^>]*>[^<]*)?<a[^>]*>[^<]*</a>(?:[^<]*</span>)?)*[^<]*<a[^>]*>(?<name>[^<]*)</a>[^<]*<span[^>]*>(?<count>\\d+)</span>[^<]*</li>', src),
                         imageUrl: Grabber.regexToConst("url", '<img[^>]+src="([^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
-                        createdAt: parseDetailsDate(src),
+                        createdAt: src.match(/>Posted:\s*([^<]+)</i)?.[1],
                         source: src.match(/>Source:\s*<a href="([^"]+)"/i)?.[1],
                     };
+                    if (details.tags.length === 0) {
+                        details.tags = parseTagLinks(src);
+                    }
+                    if (!details.createdAt) {
+                        details.createdAt = parseRealbooruDate(src);
+                    }
+                    return details;
                 },
             },
             endpoints: {
