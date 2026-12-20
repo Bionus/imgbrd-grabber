@@ -8,6 +8,7 @@
 #include <QNetworkDiskCache>
 #include <QSettings>
 #include <QStringList>
+#include <QUrlQuery>
 #include <utility>
 #include "functions.h"
 #include "logger.h"
@@ -339,7 +340,9 @@ QMap<QString, QString> Site::settingsHeaders() const
 NetworkReply *Site::get(const QUrl &url, Site::QueryType type, const QUrl &pageUrl, const QString &ref, Image *img, const QMap<QString, QString> &headers)
 {
 	const QNetworkRequest request = this->makeRequest(url, pageUrl, ref, img, headers);
-	return watchForChallenge(m_manager->get(request, static_cast<int>(type)));
+	auto *reply = m_manager->get(request, static_cast<int>(type));
+	// The synchronous CSRF lookup in HttpLogin must never wait for a dialog.
+	return type == QueryType::UnknownType ? reply : watchForChallenge(reply);
 }
 
 NetworkReply *Site::post(const QUrl &url, QByteArray data, Site::QueryType type, const QUrl &pageUrl, const QString &ref, Image *img, const QMap<QString, QString> &headers)
@@ -350,18 +353,43 @@ NetworkReply *Site::post(const QUrl &url, QByteArray data, Site::QueryType type,
 
 NetworkReply *Site::watchForChallenge(NetworkReply *reply)
 {
-	if (setting("challengeDetection", false).toBool() && m_profile->canShowWebChallenge()
-		&& reply->url().host() == QUrl(baseUrl()).host()) {
+	if (!setting("challengeDetection", false).toBool() || !m_profile->canShowWebChallenge()) {
+		return reply;
+	}
+	const QUrl url = reply->url();
+	const QUrl base(baseUrl());
+	if (url.host() == base.host() && !url.host().isEmpty() && url.port() == base.port()
+		&& (url.scheme() == base.scheme() || url.scheme() == "https")) {
 		connect(reply, &NetworkReply::challengeDetected, this, &Site::handleWebChallenge);
 	}
 	return reply;
 }
 
+static QUrl verificationUrl(const QUrl &request)
+{
+	// A site can protect just its API. Keep the route without forwarding credentials,
+	// search terms or arbitrary query parameters to the browser.
+	QUrl url = request.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+	const QUrlQuery query(request);
+	if (query.queryItemValue("page") == "dapi" && query.queryItemValue("s") == "post" && query.queryItemValue("q") == "index") {
+		url.setQuery("page=dapi&s=post&q=index");
+	}
+	return url;
+}
+
 void Site::handleWebChallenge(NetworkReply *reply)
 {
-	// A search can fall back from XML to JSON immediately after a cancelled or failed challenge.
-	if (!setting("challengeDetection", false).toBool() || !m_profile->canShowWebChallenge()
-		|| (m_lastChallenge.isValid() && !m_lastChallenge.hasExpired(60000))) {
+	if (!setting("challengeDetection", false).toBool() || !m_profile->canShowWebChallenge()) {
+		reply->resolveChallenge(false);
+		return;
+	}
+	// A concurrent request can receive its challenge after the user has verified.
+	if (m_lastChallengeVerified && reply->startedBefore(m_lastChallenge)) {
+		reply->resolveChallenge(true);
+		return;
+	}
+	// A search can fall back from XML to JSON immediately after a failed challenge.
+	if (m_lastChallenge.isValid() && !m_lastChallenge.hasExpired(60000)) {
 		reply->resolveChallenge(false);
 		return;
 	}
@@ -370,7 +398,7 @@ void Site::handleWebChallenge(NetworkReply *reply)
 	if (!m_challengePending) {
 		m_challengePending = true;
 		log(QStringLiteral("[%1] Website verification requested.").arg(m_url), Logger::Info);
-		emit m_profile->webChallengeRequested(this);
+		emit m_profile->webChallengeRequested(this, verificationUrl(reply->url()));
 	}
 }
 
@@ -378,6 +406,7 @@ void Site::finishWebChallenge(bool verified)
 {
 	if (m_challengePending) {
 		m_challengePending = false;
+		m_lastChallengeVerified = verified;
 		m_lastChallenge.start();
 		emit webChallengeFinished(verified);
 	}

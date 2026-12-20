@@ -2,6 +2,7 @@
 #define NETWORK_REPLY_H
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QObject>
@@ -32,6 +33,7 @@ class NetworkReply : public QObject
 		QNetworkReply *networkReply() const;
 		QByteArray rawHeader(const QByteArray &headerName) const;
 		bool isRunning() const;
+		bool startedBefore(const QElapsedTimer &time) const;
 		void resolveChallenge(bool verified);
 
 	public slots:
@@ -51,6 +53,7 @@ class NetworkReply : public QObject
 		void finished();
 
 	private:
+		bool watchesChallenges() const;
 		bool isChallenge() const;
 		void onFinished();
 
@@ -65,6 +68,7 @@ class NetworkReply : public QObject
 		Challenge m_challenge = Challenge::None;
 		QNetworkReply *m_reply = nullptr;
 		QTimer timer;
+		QElapsedTimer m_startedAt;
 };
 
 #endif // NETWORK_REPLY_H

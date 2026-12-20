@@ -66,16 +66,26 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	Site site(host, &engine, dir.path(), &profile);
 	const QUrl url(site.baseUrl());
 	REQUIRE(site.cookieJar()->setCookiesFromUrl({ QNetworkCookie("cf_clearance", "old") }, url));
-	QObject::connect(&server, &QTcpServer::newConnection, &server, [&server]() {
+	QByteArray initialRequest;
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
 		QTcpSocket *socket = server.nextPendingConnection();
-		QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+		QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &initialRequest]() {
+			if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
+				return;
+			}
 			const auto request = socket->readAll();
 			socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n");
-			if (request.startsWith("GET / ")) {
+			if (request.startsWith("GET /posts.xml ")) {
+				initialRequest = request;
+			}
+			const bool verified = request.startsWith("GET /verified ");
+			if (verified) {
+				socket->write("Set-Cookie: cf_clearance=new; Path=/\r\n");
+			}
+			// Keep the challenge visible in the cookie case so navigation can't pass it.
+			if (verified || request.startsWith("GET /posts.xml ")) {
 				socket->write("\r\n<html><title>Local | Verification</title><div id='challenge-prompt'>"
 							  "<input id='challenge-checkbox'></div></html>");
-			} else if (request.startsWith("GET /verified ")) {
-				socket->write("Set-Cookie: cf_clearance=new; Path=/\r\n\r\n<html>OK</html>");
 			} else {
 				socket->write("\r\n<html>OK</html>");
 			}
@@ -84,13 +94,14 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	});
 
 	const bool withCookie = GENERATE(true, false);
-	QPointer<WebViewWindow> window = new WebViewWindow(&site, nullptr, WebViewWindow::Mode::Challenge);
+	QPointer<WebViewWindow> window = new WebViewWindow(&site, nullptr, url.resolved(QUrl("/posts.xml")));
 	auto *view = window->findChild<QWebEngineView*>();
 	QSignalSpy loaded(view, &QWebEngineView::loadFinished);
 	QSignalSpy finished(window, &QDialog::finished);
 	window->show();
 	REQUIRE(loaded.wait(10000));
 	REQUIRE(loaded.last().first().toBool());
+	REQUIRE(initialRequest.contains("cf_clearance=old"));
 	REQUIRE_FALSE(finished.wait(200));
 	view->load(url.resolved(QUrl(withCookie ? "/verified" : "/success")));
 	REQUIRE(finished.wait(10000));
@@ -98,6 +109,7 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	if (withCookie) {
 		REQUIRE_FALSE(site.cookieJar()->cookiesForUrl(url).isEmpty());
 		REQUIRE(site.cookieJar()->cookiesForUrl(url).first().value() == "new");
+		REQUIRE(site.cookieJar()->cookiesForUrl(url).first().domain() == url.host());
 	}
 	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 	REQUIRE(window.isNull());

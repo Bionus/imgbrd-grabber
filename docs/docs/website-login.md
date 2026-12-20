@@ -9,7 +9,7 @@ title: Website login
 
 In **Site options → General**, turn on **Enable challenge detection (WebView)** and click **Confirm**. This option is off by default for each site and requires a desktop build with Qt WebEngine.
 
-When Grabber recognizes a Cloudflare challenge or a supported custom verification page, it opens the site's homepage in a temporary WebView. Complete the verification there. Requests waiting for the same site share one window. Grabber closes it and retries each blocked request once when it detects successful verification. If the site has let you through but the window stays open, click **Retry**.
+When Grabber recognizes a Cloudflare challenge or a supported custom verification page, it opens the affected path in a temporary WebView. It omits URL credentials, search terms and API keys from the query. Complete the verification there. Requests waiting for the same site share one window. Grabber closes it and retries each blocked request once when it detects successful verification. If the site has let you through but the window stays open, click **Retry**.
 
 Closing the window cancels verification. The window also closes after five minutes. Grabber waits a minute before prompting again for that site, so switching from XML to JSON cannot immediately reopen it. You can still use **Open in WebView** manually.
 

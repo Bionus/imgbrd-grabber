@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 
 
 namespace Ui
@@ -20,16 +21,15 @@ class WebViewWindow : public QDialog
 	Q_OBJECT
 
 	public:
-		enum class Mode { Browse, Challenge };
-
 		/**
-		 * A window used to try to load the site's homepage in a web view.
+		 * Load the site's homepage or a verification page in a web view.
 		 * Will also update the cookies so that they can be used in future "raw" API requests.
 		 *
 		 * @param site The site to try to load
 		 * @param parent The parent widget
+		 * @param challengeUrl Sanitized URL for a pending verification, or empty for browsing
 		 */
-		explicit WebViewWindow(Site *site, QWidget *parent = nullptr, Mode mode = Mode::Browse);
+		explicit WebViewWindow(Site *site, QWidget *parent = nullptr, const QUrl &challengeUrl = {});
 
 		/**
 		 * A special constructor that will cause the window to close once any of the given cookies is saved.
