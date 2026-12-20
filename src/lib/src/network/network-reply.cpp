@@ -57,7 +57,7 @@ QVariant NetworkReply::attribute(QNetworkRequest::Attribute code) const
 QByteArray NetworkReply::readAll()
 {
 	if (m_reply != nullptr) {
-		m_dataRead = true;
+		m_response = Response::Content;
 		return m_reply->readAll();
 	}
 	return {};
@@ -144,6 +144,8 @@ bool NetworkReply::startedBefore(const QElapsedTimer &time) const
 void NetworkReply::startNow()
 {
 	m_startedAt.start();
+	m_response = Response::Unchecked;
+	m_pendingReceived = -1;
 	if (m_post) {
 		m_reply = m_manager->post(m_request, m_data);
 	} else {
@@ -151,24 +153,37 @@ void NetworkReply::startNow()
 	}
 
 	connect(m_reply, &QNetworkReply::readyRead, this, [this]() {
-		// Classify the prefix before a downloader can flush it to disk. Short
-		// replies are read on finished, just like the tail of a large file.
-		if (!m_dataRead && watchesChallenges()
-			&& (m_reply->bytesAvailable() < ChallengePrefixSize || isChallenge())) {
-			return;
+		if (canDeliver()) {
+			emit readyRead();
 		}
-		emit readyRead();
 	});
-	connect(m_reply, &QNetworkReply::downloadProgress, this, &NetworkReply::downloadProgress);
+	connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+		if (canDeliver()) {
+			m_pendingReceived = -1;
+			emit downloadProgress(received, total);
+		} else {
+			m_pendingReceived = received;
+			m_pendingTotal = total;
+		}
+	});
 	connect(m_reply, &QNetworkReply::redirected, this, &NetworkReply::redirected);
 	connect(m_reply, &QNetworkReply::finished, this, &NetworkReply::onFinished);
 
 	m_reply->setParent(this);
 }
 
-bool NetworkReply::watchesChallenges() const
+bool NetworkReply::canDeliver(bool complete)
 {
-	return isSignalConnected(QMetaMethod::fromSignal(&NetworkReply::challengeDetected));
+	// Classify a watched response once, before either its bytes or its size
+	// reach the downloader. Short responses are classified when complete.
+	if (m_response == Response::Unchecked) {
+		if (!isSignalConnected(QMetaMethod::fromSignal(&NetworkReply::challengeDetected))) {
+			m_response = Response::Content;
+		} else if (complete || m_reply->bytesAvailable() >= ChallengePrefixSize) {
+			m_response = isChallenge() ? Response::Verification : Response::Content;
+		}
+	}
+	return m_response == Response::Content;
 }
 
 bool NetworkReply::isChallenge() const
@@ -183,17 +198,19 @@ bool NetworkReply::isChallenge() const
 
 void NetworkReply::onFinished()
 {
-	// Never replay a response that has already been streamed to a file.
-	if (!m_aborted && !m_dataRead && watchesChallenges() && isChallenge()) {
+	if (!m_aborted && !canDeliver(true)) {
 		// Keep verification HTML out of parsers, downloads and rate-limit retries.
 		m_reply->deleteLater();
 		m_reply = nullptr;
 		if (m_challenge == Challenge::None) {
 			m_challenge = Challenge::Waiting;
+			emit verificationPending();
 			emit challengeDetected(this);
 			return;
 		}
 		m_challenge = Challenge::Failed;
+	} else if (!m_aborted && m_pendingReceived >= 0) {
+		emit downloadProgress(m_pendingReceived, m_pendingTotal);
 	}
 	emit finished();
 }

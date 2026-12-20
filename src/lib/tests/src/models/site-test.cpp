@@ -94,7 +94,8 @@ TEST_CASE("Site verification challenges")
 	SECTION("A fresh site cookie is used on the one retry")
 	{
 		response = "503 Service Unavailable\r\nCf-Mitigated: challenge\r\n\r\n";
-		const QUrl route = url.resolved(QUrl("/index.php?page=dapi&s=post&q=index"));
+		const QString selector = GENERATE(QString("page=dapi&s=post&q=index"), QString("page=post&s=list"));
+		const QUrl route = url.resolved(QUrl("/index.php?" + selector));
 		auto *reply = site.get(QUrl(route.toString() + "&api_key=secret&tags=private#fragment"), Site::List);
 		QSignalSpy done(reply, &NetworkReply::finished);
 		REQUIRE(prompts.wait());
@@ -110,6 +111,25 @@ TEST_CASE("Site verification challenges")
 		REQUIRE(requests.last().contains("verified=yes"));
 		REQUIRE(requests.last().contains("api_key=secret&tags=private"));
 		REQUIRE(prompts.size() == 1);
+	}
+	SECTION("Verification frees the only transfer slot for a login lookup")
+	{
+		site.setSetting("download/simultaneous", 1, 10);
+		site.loadConfig();
+		auto *blocked = site.get(url, Site::List);
+		QSignalSpy done(blocked, &NetworkReply::finished);
+		REQUIRE(prompts.wait());
+		response = "200 OK\r\n\r\nlogin";
+		auto *lookup = site.get(url.resolved(QUrl("/login")), Site::UnknownType);
+		QSignalSpy lookupDone(lookup, &NetworkReply::finished);
+		REQUIRE(lookupDone.wait());
+		REQUIRE(lookup->readAll() == "login");
+		REQUIRE(done.isEmpty());
+		response = "200 OK\r\n\r\n<posts/>";
+		site.finishWebChallenge(true);
+		REQUIRE(done.wait());
+		REQUIRE(blocked->readAll() == "<posts/>");
+		REQUIRE(requests.size() == 3);
 	}
 	SECTION("An in-flight response arriving after verification gets its own retry")
 	{
@@ -136,13 +156,18 @@ TEST_CASE("Site verification challenges")
 		QFile destination(dir.filePath("image.jpg"));
 		FileDownloader downloader(false);
 		QSignalSpy saved(&downloader, &FileDownloader::success);
-		REQUIRE(downloader.start(site.get(url, Site::Img), destination.fileName()));
+		auto *reply = site.get(url, Site::Img);
+		QSignalSpy progress(reply, &NetworkReply::downloadProgress);
+		REQUIRE(downloader.start(reply, destination.fileName()));
 		REQUIRE(prompts.wait());
 		REQUIRE(destination.size() == 0);
+		REQUIRE(progress.isEmpty());
 		const QByteArray image(256 * 1024, 'y');
 		response = "200 OK\r\n\r\n" + image;
 		site.finishWebChallenge(true);
 		REQUIRE(saved.wait());
+		REQUIRE_FALSE(progress.isEmpty());
+		REQUIRE(progress.last().first().toLongLong() == image.size());
 		REQUIRE(destination.open(QFile::ReadOnly));
 		REQUIRE(destination.readAll() == image);
 	}
