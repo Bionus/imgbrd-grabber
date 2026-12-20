@@ -1,6 +1,7 @@
 #ifndef SITE_H
 #define SITE_H
 
+#include <QElapsedTimer>
 #include <QString>
 #include <QUrl>
 #include <QVariant>
@@ -102,13 +103,20 @@ class Site : public QObject
 	public slots:
 		void login(bool force = false);
 		void loginFinished(Login::Result result);
+		void finishWebChallenge(bool verified);
 
 	signals:
 		void loggedIn(Site *site, Site::LoginResult result);
+		void webChallengeFinished(bool verified);
 		void finishedLoadingTags(const QList<Tag> &tags);
 		void removed();
 
 	private:
+		NetworkReply *watchForChallenge(NetworkReply *reply);
+		void handleWebChallenge(NetworkReply *reply);
+		bool m_challengePending = false;
+		QElapsedTimer m_lastChallenge;
+
 		Profile *m_profile;
 		ReadWritePath m_dir;
 		QString m_type;

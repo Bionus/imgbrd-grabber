@@ -187,7 +187,10 @@ SourcesSettingsWindow::SourcesSettingsWindow(Profile *profile, Site *site, QWidg
 		setLoginType(activeLoginIndex);
 	}
 
-	#if !defined(USE_WEBENGINE)
+	#if defined(USE_WEBENGINE)
+		ui->checkChallengeDetection->setChecked(site->setting("challengeDetection", false).toBool());
+	#else
+		ui->checkChallengeDetection->setDisabled(true);
 		ui->buttonOpenInWebView->setDisabled(true);
 	#endif
 }
@@ -322,6 +325,9 @@ void SourcesSettingsWindow::saveSettings()
 	m_site->setSetting("ignore/always", ui->spinIgnoreAlways->value(), 0);
 	m_site->setSetting("ignore/1", ui->spinIgnore1->value(), 0);
 	m_site->setSetting("ssl", ui->checkSsl->isChecked(), false);
+	#if defined(USE_WEBENGINE)
+		m_site->setSetting("challengeDetection", ui->checkChallengeDetection->isChecked(), false);
+	#endif
 
 	// Search settings
 	m_site->setSetting("added_tags", ui->lineAddedTags->text(), "");

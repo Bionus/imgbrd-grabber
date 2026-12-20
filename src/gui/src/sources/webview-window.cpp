@@ -4,50 +4,69 @@
 #include <QWebEngineProfile>
 #include <utility>
 #include <ui_webview-window.h>
+#include "functions.h"
+#include "models/profile.h"
 #include "models/site.h"
 #include "network/persistent-cookie-jar.h"
 
 
-WebViewWindow::WebViewWindow(Site *site, QWidget *parent)
+WebViewWindow::WebViewWindow(Site *site, QWidget *parent, Mode mode)
 	: QDialog(parent), ui(new Ui::WebViewWindow), m_site(site)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
 	ui->setupUi(this);
 
-	const QUrl url(m_site->fixUrl("/"));
+	const QUrl url = m_site->fixUrl("/").adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+	connect(site, &QObject::destroyed, this, &QDialog::reject);
 
 	// Build web view
-	auto *profile = new QWebEngineProfile(ui->webView);
+	auto *profile = new QWebEngineProfile(this);
 	profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
 	profile->setHttpUserAgent(m_site->userAgent());
 	auto *page = new QWebEnginePage(profile, ui->webView);
-	page->load(url);
 	ui->webView->setPage(page);
 
 	// Set the web view's cookies based on the site's cookie jar
 	QWebEngineCookieStore *cookieStore = profile->cookieStore();
 	auto *cookieJar = m_site->cookieJar();
-	for (const auto &cookie : cookieJar->getAllCookies()) {
+	const auto cookies = cookieJar->getAllCookies();
+	for (const auto &cookie : cookies) {
 		cookieStore->setCookie(cookie);
 	}
 
 	// Timer to de-bounce the saving of the cookies on disk
 	m_saveCookies.setSingleShot(true);
 	m_saveCookies.setInterval(1000);
-	connect(&m_saveCookies, &QTimer::timeout, [=]() {
-		cookieJar->save();
-	});
+	connect(&m_saveCookies, &QTimer::timeout, cookieJar, &PersistentCookieJar::save);
 
 	// Cookie listener to automatically sync the web view cookies with the site's cookie jar
-	connect(cookieStore, &QWebEngineCookieStore::cookieRemoved, [=](const QNetworkCookie &cookie) {
-		if (m_cookies.isEmpty()) {
-			cookieJar->deleteCookie(cookie);
+	connect(cookieStore, &QWebEngineCookieStore::cookieRemoved, this, [this](const QNetworkCookie &cookie) {
+		if (m_site && m_cookies.isEmpty()) {
+			m_site->cookieJar()->deleteCookie(cookie);
 			m_saveCookies.start();
 		}
 	});
-	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, [=](const QNetworkCookie &cookie) {
+	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, mode, cookies, url](const QNetworkCookie &cookie) {
+		if (!m_site) {
+			return;
+		}
+		if (mode == Mode::Challenge) {
+			// Importing old cookies into the temporary profile also fires cookieAdded.
+			for (const auto &original : cookies) {
+				if (cookie.name() == original.name() && cookie.value() == original.value()) {
+					return;
+				}
+			}
+			if (m_site->cookieJar()->setCookiesFromUrl({ cookie }, url)) {
+				m_saveCookies.start();
+				if (cookie.name() == "cf_clearance" && !cookie.value().isEmpty()) {
+					accept();
+				}
+			}
+			return;
+		}
 		if (m_cookies.isEmpty() || m_cookies.contains(cookie.name())) {
-			cookieJar->insertCookie(cookie);
+			m_site->cookieJar()->insertCookie(cookie);
 			m_saveCookies.start();
 
 			if (!m_cookies.isEmpty()) {
@@ -57,16 +76,60 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent)
 		}
 	});
 
-	// Handle the signals from the basic UI
-	connect(ui->lineUrl, &QLineEdit::returnPressed, [this, page]() {
-		page->load(QUrl(ui->lineUrl->text()));
-	});
-	connect(ui->buttonGo, &QPushButton::clicked, [this, page]() {
-		page->load(QUrl(ui->lineUrl->text()));
-	});
-	connect(page, &QWebEnginePage::urlChanged, [this](const QUrl &url) {
+	if (mode == Mode::Challenge) {
+		setupChallenge(url);
+	} else {
+		connect(ui->lineUrl, &QLineEdit::returnPressed, this, [this, page]() {
+			page->load(QUrl(ui->lineUrl->text()));
+		});
+		connect(ui->buttonGo, &QPushButton::clicked, this, [this, page]() {
+			page->load(QUrl(ui->lineUrl->text()));
+		});
+	}
+	connect(page, &QWebEnginePage::urlChanged, this, [this](const QUrl &url) {
 		ui->lineUrl->setText(url.toString());
 	});
+	page->load(url);
+}
+
+void WebViewWindow::setupChallenge(const QUrl &url)
+{
+	setWindowTitle(tr("Website verification — %1").arg(url.host()));
+	resize(620, 550);
+	ui->lineUrl->setReadOnly(true);
+	ui->buttonGo->setText(tr("Retry"));
+	ui->buttonGo->setAutoDefault(false);
+	connect(ui->buttonGo, &QPushButton::clicked, this, &QDialog::accept);
+	connect(this, &QDialog::finished, m_site, [site = m_site](int result) {
+		if (site) {
+			site->finishWebChallenge(result == QDialog::Accepted);
+		}
+	});
+	connect(m_site->getProfile(), &Profile::siteDeleted, this, [this](Site *site) {
+		if (site == m_site) {
+			reject();
+		}
+	});
+
+	// A site with its own verification screen may redirect after success without
+	// issuing a standard clearance cookie. Ignore the initial page and failed loads.
+	auto *page = ui->webView->page();
+	connect(page, &QWebEnginePage::loadFinished, this, [this, page, url](bool ok) {
+		if (!ok || page->url().host() != url.host()) {
+			return;
+		}
+		page->toHtml([window = QPointer<WebViewWindow>(this)](const QString &html) {
+			if (!window || html.isEmpty()) {
+				return;
+			}
+			if (isChallengePage(html.left(16384).toUtf8())) {
+				window->m_sawChallenge = true;
+			} else if (window->m_sawChallenge) {
+				window->accept();
+			}
+		});
+	});
+	QTimer::singleShot(5 * 60 * 1000, this, &QDialog::reject);
 }
 
 WebViewWindow::WebViewWindow(Site *site, QStringList cookies, QWidget *parent)
@@ -80,7 +143,7 @@ WebViewWindow::~WebViewWindow()
 	delete ui;
 
 	// If we are still pending a "save cookies" operation, do it now
-	if (m_saveCookies.isActive()) {
+	if (m_site && m_saveCookies.isActive()) {
 		m_saveCookies.stop();
 		m_site->cookieJar()->save();
 	}

@@ -19,6 +19,7 @@
 #include "models/source.h"
 #include "models/source-engine.h"
 #include "network/network-manager.h"
+#include "network/network-reply.h"
 #include "network/persistent-cookie-jar.h"
 #include "tags/tag.h"
 #include "tags/tag-database.h"
@@ -338,13 +339,48 @@ QMap<QString, QString> Site::settingsHeaders() const
 NetworkReply *Site::get(const QUrl &url, Site::QueryType type, const QUrl &pageUrl, const QString &ref, Image *img, const QMap<QString, QString> &headers)
 {
 	const QNetworkRequest request = this->makeRequest(url, pageUrl, ref, img, headers);
-	return m_manager->get(request, static_cast<int>(type));
+	return watchForChallenge(m_manager->get(request, static_cast<int>(type)));
 }
 
 NetworkReply *Site::post(const QUrl &url, QByteArray data, Site::QueryType type, const QUrl &pageUrl, const QString &ref, Image *img, const QMap<QString, QString> &headers)
 {
 	const QNetworkRequest request = this->makeRequest(url, pageUrl, ref, img, headers);
-	return m_manager->post(request, std::move(data), static_cast<int>(type));
+	return watchForChallenge(m_manager->post(request, std::move(data), static_cast<int>(type)));
+}
+
+NetworkReply *Site::watchForChallenge(NetworkReply *reply)
+{
+	if (setting("challengeDetection", false).toBool() && m_profile->canShowWebChallenge()
+		&& reply->url().host() == QUrl(baseUrl()).host()) {
+		connect(reply, &NetworkReply::challengeDetected, this, &Site::handleWebChallenge);
+	}
+	return reply;
+}
+
+void Site::handleWebChallenge(NetworkReply *reply)
+{
+	// A search can fall back from XML to JSON immediately after a cancelled or failed challenge.
+	if (!setting("challengeDetection", false).toBool() || !m_profile->canShowWebChallenge()
+		|| (m_lastChallenge.isValid() && !m_lastChallenge.hasExpired(60000))) {
+		reply->resolveChallenge(false);
+		return;
+	}
+
+	connect(this, &Site::webChallengeFinished, reply, &NetworkReply::resolveChallenge, Qt::SingleShotConnection);
+	if (!m_challengePending) {
+		m_challengePending = true;
+		log(QStringLiteral("[%1] Website verification requested.").arg(m_url), Logger::Info);
+		emit m_profile->webChallengeRequested(this);
+	}
+}
+
+void Site::finishWebChallenge(bool verified)
+{
+	if (m_challengePending) {
+		m_challengePending = false;
+		m_lastChallenge.start();
+		emit webChallengeFinished(verified);
+	}
 }
 
 

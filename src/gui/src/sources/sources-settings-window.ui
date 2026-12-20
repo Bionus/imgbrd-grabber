@@ -175,6 +175,16 @@
          </property>
         </widget>
        </item>
+       <item row="7" column="0" colspan="2">
+        <widget class="QCheckBox" name="checkChallengeDetection">
+         <property name="toolTip">
+          <string>Automatically open a WebView when this site asks you to verify that you are human. Grabber retries the request after verification.</string>
+         </property>
+         <property name="text">
+          <string>Enable challenge detection (WebView)</string>
+         </property>
+        </widget>
+       </item>
       </layout>
      </widget>
      <widget class="QWidget" name="tab">
@@ -706,6 +716,7 @@
   <tabstop>comboRefererPreview</tabstop>
   <tabstop>comboRefererImage</tabstop>
   <tabstop>checkSsl</tabstop>
+  <tabstop>checkChallengeDetection</tabstop>
   <tabstop>spinSimultaneousDownloads</tabstop>
   <tabstop>spinThrottleThumbnail</tabstop>
   <tabstop>spinThrottleImage</tabstop>
