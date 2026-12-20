@@ -1,7 +1,7 @@
 #include <QDir>
 #include <QFile>
-#include <QScopeGuard>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include "custom-network-access-manager.h"
 #include "downloader/image-downloader.h"
@@ -88,17 +88,6 @@ TEST_CASE("ImageDownloader")
 		dir.remove(file);
 	}
 
-	SECTION("SuccessBasic")
-	{
-		auto img = createImage(profile, site);
-		ImageDownloader downloader(profile, img, "out.jpg", "tests/resources/tmp", 1, false, false, nullptr, false, false);
-
-		QList<ImageSaveResult> expected;
-		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/out.jpg"), Image::Size::Full, Image::SaveResult::Saved });
-
-		assertDownload(profile, img, &downloader, expected, true);
-	}
-
 	SECTION("SuccessBasicCurrentDirectoryPath")
 	{
 		auto img = createImage(profile, site);
@@ -146,6 +135,17 @@ TEST_CASE("ImageDownloader")
 		const auto removeFile = qScopeGuard([]() {
 			QFile::remove("1bc29b36f623ba82aaf6724fd3b16718.jpg");
 		});
+		assertDownload(profile, img, &downloader, expected, true);
+	}
+
+	SECTION("SuccessBasic")
+	{
+		auto img = createImage(profile, site);
+		ImageDownloader downloader(profile, img, "out.jpg", "tests/resources/tmp", 1, false, false, nullptr, false, false);
+
+		QList<ImageSaveResult> expected;
+		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/out.jpg"), Image::Size::Full, Image::SaveResult::Saved });
+
 		assertDownload(profile, img, &downloader, expected, true);
 	}
 
