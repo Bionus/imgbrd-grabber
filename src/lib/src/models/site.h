@@ -115,6 +115,7 @@ class Site : public QObject
 		NetworkReply *watchForChallenge(NetworkReply *reply);
 		void handleWebChallenge(NetworkReply *reply);
 		bool m_challengePending = false;
+		bool m_lastChallengeVerified = false;
 		QElapsedTimer m_lastChallenge;
 
 		Profile *m_profile;

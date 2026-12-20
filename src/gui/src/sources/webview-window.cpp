@@ -10,13 +10,14 @@
 #include "network/persistent-cookie-jar.h"
 
 
-WebViewWindow::WebViewWindow(Site *site, QWidget *parent, Mode mode)
+WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeUrl)
 	: QDialog(parent), ui(new Ui::WebViewWindow), m_site(site)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
 	ui->setupUi(this);
 
-	const QUrl url = m_site->fixUrl("/").adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+	const bool challenge = !challengeUrl.isEmpty();
+	const QUrl url = challenge ? challengeUrl : m_site->fixUrl("/");
 	connect(site, &QObject::destroyed, this, &QDialog::reject);
 
 	// Build web view
@@ -29,9 +30,15 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, Mode mode)
 	// Set the web view's cookies based on the site's cookie jar
 	QWebEngineCookieStore *cookieStore = profile->cookieStore();
 	auto *cookieJar = m_site->cookieJar();
-	const auto cookies = cookieJar->getAllCookies();
-	for (const auto &cookie : cookies) {
-		cookieStore->setCookie(cookie);
+	const auto cookies = challenge ? cookieJar->cookiesForUrl(url) : cookieJar->getAllCookies();
+	for (auto cookie : cookies) {
+		if (challenge && !cookie.domain().startsWith('.')) {
+			// WebEngine interprets any explicit domain as including subdomains.
+			cookie.setDomain({});
+			cookieStore->setCookie(cookie, url);
+		} else {
+			cookieStore->setCookie(cookie);
+		}
 	}
 
 	// Timer to de-bounce the saving of the cookies on disk
@@ -46,16 +53,23 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, Mode mode)
 			m_saveCookies.start();
 		}
 	});
-	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, mode, cookies, url](const QNetworkCookie &cookie) {
+	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, challenge, cookies, url](QNetworkCookie cookie) {
 		if (!m_site) {
 			return;
 		}
-		if (mode == Mode::Challenge) {
+		if (challenge) {
 			// Importing old cookies into the temporary profile also fires cookieAdded.
 			for (const auto &original : cookies) {
-				if (cookie.name() == original.name() && cookie.value() == original.value()) {
+				if (cookie.hasSameIdentifier(original) && cookie.value() == original.value()) {
 					return;
 				}
+			}
+			// Preserve host-only scope when normalizing cookies back into Qt's jar too.
+			if (!cookie.domain().startsWith('.')) {
+				if (cookie.domain() != url.host()) {
+					return;
+				}
+				cookie.setDomain({});
 			}
 			if (m_site->cookieJar()->setCookiesFromUrl({ cookie }, url)) {
 				m_saveCookies.start();
@@ -76,7 +90,7 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, Mode mode)
 		}
 	});
 
-	if (mode == Mode::Challenge) {
+	if (challenge) {
 		setupChallenge(url);
 	} else {
 		connect(ui->lineUrl, &QLineEdit::returnPressed, this, [this, page]() {

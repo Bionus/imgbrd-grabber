@@ -1,3 +1,4 @@
+#include <QFile>
 #include <QNetworkCookie>
 #include <QScopeGuard>
 #include <QScopedPointer>
@@ -6,8 +7,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include "custom-network-access-manager.h"
+#include "downloader/file-downloader.h"
 #include "functions.h"
 #include "models/profile.h"
 #include "models/site.h"
@@ -39,8 +42,9 @@ TEST_CASE("Site verification challenges")
 
 	const auto restore = qScopeGuard([testMode = isTestModeEnabled()] { setTestModeEnabled(testMode); });
 	setTestModeEnabled(false);
-	QByteArray response = "403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\n\r\n<html>Blocked</html>";
+	QByteArray response = "403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\n\r\n<html><script>window._cf_chl_opt = {};</script></html>";
 	QList<QByteArray> requests;
+	QPointer<QTcpSocket> delayed;
 	QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
 		QTcpSocket *socket = server.nextPendingConnection();
 		QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
@@ -48,6 +52,10 @@ TEST_CASE("Site verification challenges")
 				return;
 			}
 			requests.append(socket->readAll());
+			if (requests.last().startsWith("GET /slow ") && requests.size() == 2) {
+				delayed = socket;
+				return;
+			}
 			socket->write("HTTP/1.1 " + response);
 			socket->disconnectFromHost();
 		});
@@ -71,12 +79,26 @@ TEST_CASE("Site verification challenges")
 
 	site.setSetting("challengeDetection", true, false);
 	QSignalSpy prompts(profile.data(), &Profile::webChallengeRequested);
+	SECTION("A proxied permission denial or a synchronous login lookup cannot open a dialog")
+	{
+		const bool login = GENERATE(true, false);
+		if (!login) {
+			response = "403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\n\r\n<html>Blocked</html>";
+		}
+		auto *reply = site.get(url, login ? Site::UnknownType : Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(done.wait());
+		REQUIRE(prompts.isEmpty());
+		REQUIRE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 403);
+	}
 	SECTION("A fresh site cookie is used on the one retry")
 	{
 		response = "503 Service Unavailable\r\nCf-Mitigated: challenge\r\n\r\n";
-		auto *reply = site.get(url, Site::List);
+		const QUrl route = url.resolved(QUrl("/index.php?page=dapi&s=post&q=index"));
+		auto *reply = site.get(QUrl(route.toString() + "&api_key=secret&tags=private#fragment"), Site::List);
 		QSignalSpy done(reply, &NetworkReply::finished);
 		REQUIRE(prompts.wait());
+		REQUIRE(prompts.first().at(1).toUrl() == route);
 		REQUIRE(reply->isRunning());
 		REQUIRE(done.isEmpty());
 		REQUIRE(site.cookieJar()->setCookiesFromUrl({ QNetworkCookie("verified", "yes") }, url));
@@ -86,7 +108,43 @@ TEST_CASE("Site verification challenges")
 		REQUIRE(reply->readAll() == "<posts/>");
 		REQUIRE(requests.size() == 2);
 		REQUIRE(requests.last().contains("verified=yes"));
+		REQUIRE(requests.last().contains("api_key=secret&tags=private"));
 		REQUIRE(prompts.size() == 1);
+	}
+	SECTION("An in-flight response arriving after verification gets its own retry")
+	{
+		auto *first = site.get(url, Site::List);
+		QSignalSpy firstDone(first, &NetworkReply::finished);
+		REQUIRE(prompts.wait());
+		auto *slow = site.get(url.resolved(QUrl("/slow")), Site::List);
+		QSignalSpy slowDone(slow, &NetworkReply::finished);
+		REQUIRE(QTest::qWaitFor([&]() { return !delayed.isNull(); }));
+		const QByteArray challenge = response;
+		response = "200 OK\r\n\r\n<posts/>";
+		site.finishWebChallenge(true);
+		REQUIRE(firstDone.wait());
+		delayed->write("HTTP/1.1 " + challenge);
+		delayed->disconnectFromHost();
+		REQUIRE(slowDone.wait());
+		REQUIRE(slow->readAll() == "<posts/>");
+		REQUIRE(prompts.size() == 1);
+		REQUIRE(requests.size() == 4);
+	}
+	SECTION("A challenge larger than the file buffer never reaches the destination")
+	{
+		response = "200 OK\r\n\r\n<html><script>window._cf_chl_opt = {};</script>" + QByteArray(256 * 1024, 'x') + "</html>";
+		QFile destination(dir.filePath("image.jpg"));
+		FileDownloader downloader(false);
+		QSignalSpy saved(&downloader, &FileDownloader::success);
+		REQUIRE(downloader.start(site.get(url, Site::Img), destination.fileName()));
+		REQUIRE(prompts.wait());
+		REQUIRE(destination.size() == 0);
+		const QByteArray image(256 * 1024, 'y');
+		response = "200 OK\r\n\r\n" + image;
+		site.finishWebChallenge(true);
+		REQUIRE(saved.wait());
+		REQUIRE(destination.open(QFile::ReadOnly));
+		REQUIRE(destination.readAll() == image);
 	}
 	SECTION("Concurrent responses share one prompt and aborting one never retries it")
 	{

@@ -89,8 +89,8 @@ void MainWindow::init(const QStringList &args, const QMap<QString, QString> &par
 	ui->setupUi(this);
 
 	#if defined(USE_WEBENGINE)
-		connect(m_profile, &Profile::webChallengeRequested, this, [this](Site *site) {
-			auto *window = new WebViewWindow(site, this, WebViewWindow::Mode::Challenge);
+		connect(m_profile, &Profile::webChallengeRequested, this, [this](Site *site, const QUrl &url) {
+			auto *window = new WebViewWindow(site, this, url);
 			window->show();
 		});
 	#endif

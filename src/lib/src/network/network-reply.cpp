@@ -5,6 +5,9 @@
 #include "functions.h"
 
 
+static constexpr int ChallengePrefixSize = 16384;
+
+
 NetworkReply::NetworkReply(QNetworkRequest request, CustomNetworkAccessManager *manager, QObject *parent)
 	: QObject(parent), m_request(std::move(request)), m_manager(manager)
 {
@@ -133,20 +136,39 @@ void NetworkReply::start(int msDelay)
 	timer.start();
 }
 
+bool NetworkReply::startedBefore(const QElapsedTimer &time) const
+{
+	return m_startedAt.isValid() && m_startedAt < time;
+}
+
 void NetworkReply::startNow()
 {
+	m_startedAt.start();
 	if (m_post) {
 		m_reply = m_manager->post(m_request, m_data);
 	} else {
 		m_reply = m_manager->get(m_request);
 	}
 
-	connect(m_reply, &QNetworkReply::readyRead, this, &NetworkReply::readyRead);
+	connect(m_reply, &QNetworkReply::readyRead, this, [this]() {
+		// Classify the prefix before a downloader can flush it to disk. Short
+		// replies are read on finished, just like the tail of a large file.
+		if (!m_dataRead && watchesChallenges()
+			&& (m_reply->bytesAvailable() < ChallengePrefixSize || isChallenge())) {
+			return;
+		}
+		emit readyRead();
+	});
 	connect(m_reply, &QNetworkReply::downloadProgress, this, &NetworkReply::downloadProgress);
 	connect(m_reply, &QNetworkReply::redirected, this, &NetworkReply::redirected);
 	connect(m_reply, &QNetworkReply::finished, this, &NetworkReply::onFinished);
 
 	m_reply->setParent(this);
+}
+
+bool NetworkReply::watchesChallenges() const
+{
+	return isSignalConnected(QMetaMethod::fromSignal(&NetworkReply::challengeDetected));
 }
 
 bool NetworkReply::isChallenge() const
@@ -155,22 +177,14 @@ bool NetworkReply::isChallenge() const
 		return true;
 	}
 
-	// Older Cloudflare walls may lack cf-mitigated. Ordinary 429/503 responses
-	// still go through the caller's rate-limit handling.
-	const int status = attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-	const QByteArray contentType = rawHeader("Content-Type").toLower();
-	if (status == 403 && rawHeader("Server").compare("cloudflare", Qt::CaseInsensitive) == 0
-		&& (contentType.isEmpty() || contentType.startsWith("text/html"))) {
-		return true;
-	}
-	// A verification page can even be served with the requested API's content type.
-	return m_reply->bytesAvailable() > 0 && isChallengePage(m_reply->peek(16384));
+	// A proxied 403 alone can be an ordinary denial. Look for actual challenge markup.
+	return m_reply->bytesAvailable() > 0 && isChallengePage(m_reply->peek(ChallengePrefixSize));
 }
 
 void NetworkReply::onFinished()
 {
 	// Never replay a response that has already been streamed to a file.
-	if (!m_aborted && !m_dataRead && isSignalConnected(QMetaMethod::fromSignal(&NetworkReply::challengeDetected)) && isChallenge()) {
+	if (!m_aborted && !m_dataRead && watchesChallenges() && isChallenge()) {
 		// Keep verification HTML out of parsers, downloads and rate-limit retries.
 		m_reply->deleteLater();
 		m_reply = nullptr;
