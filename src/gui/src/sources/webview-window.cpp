@@ -128,20 +128,20 @@ void WebViewWindow::setupChallenge(const QUrl &url)
 		}
 	});
 
-	// A site with its own verification screen may redirect after success without
-	// issuing a standard clearance cookie. Ignore the initial page and failed loads.
-	auto *page = ui->webView->page();
+	// A link to help or another page on the same host is not proof that the
+	// protected route is accessible. Retry remains available after redirects.
+	const QPointer<QWebEnginePage> page = ui->webView->page();
 	connect(page, &QWebEnginePage::loadFinished, this, [this, page, url](bool ok) {
 		if (!ok || page->url().host() != url.host()) {
 			return;
 		}
-		page->toHtml([window = QPointer<WebViewWindow>(this)](const QString &html) {
-			if (!window || html.isEmpty()) {
+		page->toHtml([window = QPointer<WebViewWindow>(this), page, url, loadedUrl = page->url()](const QString &html) {
+			if (!window || !page || html.isEmpty() || page->url() != loadedUrl) {
 				return;
 			}
 			if (isChallengePage(html.left(16384).toUtf8())) {
 				window->m_sawChallenge = true;
-			} else if (window->m_sawChallenge) {
+			} else if (window->m_sawChallenge && loadedUrl.matches(url, QUrl::RemoveFragment)) {
 				window->accept();
 			}
 		});
