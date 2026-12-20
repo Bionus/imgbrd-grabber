@@ -69,7 +69,7 @@ QString FFmpeg::convert(const QString &file, const QString &extension, bool over
 	return destination;
 }
 
-QString FFmpeg::remux(const QString &file, const QString &extension, bool overwrite, bool deleteOriginal, int msecs)
+QString FFmpeg::remux(const QString &file, const QString &extension, bool overwrite, bool deleteOriginal, int msecs, bool convertOnFailure)
 {
 	// Since the method takes an extension, build an absolute path to the input file with that extension
 	const QFileInfo info(file);
@@ -87,7 +87,11 @@ QString FFmpeg::remux(const QString &file, const QString &extension, bool overwr
 
 	// Execute the conversion command
 	const QStringList params = { overwrite ? "-y" : "-n", "-loglevel", "error", "-i", file, "-c", "copy", destination };
-	if (!executeConvert(file, destination, deleteOriginal, params, msecs)) {
+	if (!executeConvert(file, destination, deleteOriginal, params, msecs, convertOnFailure)) {
+		if (convertOnFailure) {
+			log(QStringLiteral("Remuxing failed for `%1`. Retrying with conversion.").arg(file), Logger::Warning);
+			return convert(file, extension, overwrite, deleteOriginal, msecs);
+		}
 		return file;
 	}
 	return destination;
@@ -177,16 +181,20 @@ QString FFmpeg::getVideoCodec(const QString &file, int msecs)
 }
 
 
-bool FFmpeg::executeConvert(const QString &file, const QString &destination, bool deleteOriginal, const QStringList &params, int msecs)
+bool FFmpeg::executeConvert(const QString &file, const QString &destination, bool deleteOriginal, const QStringList &params, int msecs, bool canRetry)
 {
-	// Execute the command
-	if (!execute(params, msecs)) {
-		// Cleanup failed conversions
-		if (QFile::exists(destination)) {
-			log(QStringLiteral("Cleaning up failed conversion target file: `%1`").arg(destination), Logger::Warning);
-			QFile::remove(destination);
-		}
+	QString standardError;
+	const bool success = execute(params, msecs, standardError);
+	if (!success && QFile::exists(destination)) {
+		log(QStringLiteral("Cleaning up failed conversion target file: `%1`").arg(destination), Logger::Warning);
+		QFile::remove(destination);
+	}
 
+	// Logging an error stops the CLI, so clean up first and allow a pending retry.
+	if (!standardError.isEmpty()) {
+		log(QString("[FFmpeg] %1").arg(standardError), canRetry && !success ? Logger::Warning : Logger::Error);
+	}
+	if (!success) {
 		return false;
 	}
 
@@ -201,7 +209,7 @@ bool FFmpeg::executeConvert(const QString &file, const QString &destination, boo
 	return true;
 }
 
-bool FFmpeg::execute(const QStringList &params, int msecs)
+bool FFmpeg::execute(const QStringList &params, int msecs, QString &standardError)
 {
 	log(QString("[FFmpeg] %1 %2").arg("ffmpeg").arg(params.join(" ")), Logger::Debug);
 	QProcess process;
@@ -219,15 +227,12 @@ bool FFmpeg::execute(const QStringList &params, int msecs)
 	bool exitCodeOk = process.exitCode() == 0;
 	bool ok = finishedOk && didntCrash && exitCodeOk;
 
-	// Print stdout and stderr to the log
+	// Let the caller report stderr after cleaning up any partial output.
 	const QString standardOutput = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
 	if (!standardOutput.isEmpty()) {
 		log(QString("[FFmpeg] %1").arg(standardOutput), Logger::Debug);
 	}
-	const QString standardError = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
-	if (!standardError.isEmpty()) {
-		log(QString("[FFmpeg] %1").arg(standardError), Logger::Error);
-	}
+	standardError = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
 
 	return ok;
 }
