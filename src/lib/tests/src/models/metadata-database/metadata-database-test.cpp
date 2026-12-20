@@ -72,6 +72,45 @@ TEST_CASE("MetadataDatabase")
 		REQUIRE(!database.exists("danbooru.donmai.us", "4204575", "00000000000000000000000000000000"));
 	}
 
+	SECTION("Only an unambiguous post and gallery page identify a file")
+	{
+		MetadataDatabase database("tests/resources/metadata-test.sqlite");
+		REQUIRE(database.md5ForPost(danbooru.website, danbooru.id, {}) == md5);
+		REQUIRE(database.md5ForPost(gelbooru.website, danbooru.id, {}).isEmpty());
+		REQUIRE(database.md5ForPost(danbooru.website, other.id, {}).isEmpty());
+		GalleryMetadata single { danbooru.id, {}, {}, 1, 1 };
+		REQUIRE(database.md5ForPost(danbooru.website, danbooru.id, single) == md5);
+		single.count = 2;
+		REQUIRE(database.md5ForPost(danbooru.website, danbooru.id, single).isEmpty());
+
+		auto page = danbooru;
+		page.gallery = { "42", "Album", {}, 1, 2 };
+		REQUIRE(database.save(page));
+		REQUIRE(database.md5ForPost(page.website, page.id, {}).isEmpty());
+		const auto first = page.gallery;
+		page.gallery.position = 2;
+		REQUIRE(database.md5ForPost(page.website, page.id, page.gallery).isEmpty());
+		page.md5 = other.md5;
+		REQUIRE(database.save(page));
+		REQUIRE(database.md5ForPost(page.website, page.id, first) == md5);
+		REQUIRE(database.md5ForPost(page.website, page.id, page.gallery) == other.md5);
+
+		auto missing = page.gallery;
+		missing.position = 0;
+		REQUIRE(database.md5ForPost(page.website, page.id, missing).isEmpty());
+		auto different = page.gallery;
+		different.id = "43";
+		REQUIRE(database.md5ForPost(page.website, page.id, different).isEmpty());
+
+		page.md5 = "00000000000000000000000000000000";
+		REQUIRE(database.save(page));
+		REQUIRE(database.md5ForPost(page.website, page.id, page.gallery).isEmpty());
+		page.md5 = "invalid";
+		page.id = "1234";
+		REQUIRE(database.save(page));
+		REQUIRE(database.md5ForPost(page.website, page.id, page.gallery).isEmpty());
+	}
+
 	SECTION("It returns nothing for unknown files")
 	{
 		MetadataDatabase database("tests/resources/metadata-test.sqlite");

@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSet>
 #include <QSettings>
@@ -329,13 +330,12 @@ TEST_CASE("ImageDownloader")
 
 	SECTION("OpenError")
 	{
+		const QString blocked = dir.filePath("blocked");
+		REQUIRE(QFile::copy("tests/resources/image_1x1.png", blocked));
 		auto img = createImage(profile, site);
-		ImageDownloader downloader(profile, img, "///", "///root/toto", 1, false, false, nullptr, false, false);
-
-		QList<ImageSaveResult> expected;
-		expected.append({ QDir::toNativeSeparators("//root/toto/"), Image::Size::Full, Image::SaveResult::Error });
-
-		assertDownload(profile, img, &downloader, expected, false, true);
+		ImageDownloader downloader(profile, img, "out.jpg", blocked, 1, false, false, nullptr, false, false);
+		const QString dest = QDir::toNativeSeparators(blocked + "/out.jpg");
+		assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::Error }}, false);
 	}
 
 	SECTION("NotFound")
@@ -426,6 +426,126 @@ TEST_CASE("ImageDownloader")
 		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/956ddde86fb5ce85218b21e2f49e5c50.jpg"), Image::Size::Full, Image::SaveResult::Saved });
 
 		assertDownload(profile, img, &downloader, expected, true);
+	}
+
+	SECTION("A second save can resolve %md5% without a media URL")
+	{
+		const bool registered = GENERATE(true, false);
+		profile->getSettings()->setValue("Save/MetadataDatabase", true);
+		const QString folder = "tests/resources/tmp";
+		const QString md5 = "956ddde86fb5ce85218b21e2f49e5c50";
+		const QString dest = QDir::toNativeSeparators(folder + "/" + md5 + ".jpg");
+		auto original = createImage(profile, site, true);
+		original->setGalleryCount(1);
+		ImageDownloader first(profile, original, "%md5%.jpg", folder, 1, registered, false);
+		assertDownload(profile, original, &first, {{ dest, Image::Size::Full, Image::SaveResult::Saved }}, true, false, false, false);
+		REQUIRE(profile->metadataDatabase()->count() == 1);
+		REQUIRE(profile->md5Exists(md5).isEmpty() == !registered);
+
+		auto img = createImage(profile, site, true);
+		img->setGalleryCount(1);
+		img->setUrl({});
+		REQUIRE(img->token<QString>("md5").isEmpty());
+		ImageDownloader second(profile, img, "%md5%.jpg", folder, 1, true, false);
+		assertDownload(profile, img, &second, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+		REQUIRE(img->token<QString>("md5") == md5);
+	}
+
+	SECTION("Save As can suggest the registered original's MD5 without caching it as a source hash")
+	{
+		QSettings *settings = profile->getSettings();
+		settings->setValue("Save/MetadataDatabase", true);
+		auto img = createImage(profile, site, true);
+		const auto stored = createImage(profile, site)->metadataDatabaseEntry();
+		REQUIRE(profile->metadataDatabase()->save(stored));
+		profile->addMd5(stored.md5, "tests/resources/image_1x1.png");
+		const Filename format("%md5%.jpg");
+		img->restoreMetadataMd5(img->preferredDownloadSize());
+		REQUIRE_FALSE(format.needTemporaryFile(img->tokens(profile)));
+		REQUIRE(format.path(*img, profile).first() == stored.md5 + ".jpg");
+		QJsonObject json;
+		img->write(json);
+		REQUIRE(json["md5"].toString().isEmpty());
+
+		settings->setValue("Save/downloadoriginals", false);
+		img->restoreMetadataMd5(img->preferredDownloadSize());
+		REQUIRE(format.needTemporaryFile(img->tokens(profile)));
+	}
+
+	SECTION("An existing file without a source MD5 can refresh its metadata")
+	{
+		QSettings *settings = profile->getSettings();
+		settings->setValue("Save/MetadataDatabase", true);
+		settings->setValue("Save/MetadataUpdateExisting", true);
+		settings->setValue("Save/MetadataRefresh", true);
+		auto img = createImage(profile, site, true, QDateTime::currentDateTime());
+		auto stored = img->metadataDatabaseEntry();
+		stored.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+		stored.allTags = QStringList { "previous" };
+		REQUIRE(profile->metadataDatabase()->save(stored));
+		const QString dest = QDir::toNativeSeparators(dir.filePath("existing.jpg"));
+		REQUIRE(QFile::copy("tests/resources/image_1x1.png", dest));
+		profile->addMd5(stored.md5, dest);
+
+		ImageDownloader downloader(profile, img, QStringList { dest }, 1, true, false);
+		assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+		REQUIRE(profile->metadataDatabase()->get(stored.md5).first().allTags == img->tagsString());
+		REQUIRE(profile->metadataDatabase()->count() == 1);
+	}
+
+	SECTION("Pages sharing a post ID reuse only their own registered file")
+	{
+		const QString action = GENERATE(QString("ignore"), QString("copy"));
+		QSettings *settings = profile->getSettings();
+		settings->setValue("Save/MetadataDatabase", true);
+		settings->setValue("Save/md5Duplicates", action);
+		const auto gallery = ImageFactory::build(site, { { "type", "gallery" }, { "id", "7331" }, { "gallery_count", "2" } }, profile);
+		auto img = ImageFactory::build(site, { { "id", "7331" }, { "position", "2" } }, profile);
+		img->setParentGallery(gallery);
+		auto page = img->metadataDatabaseEntry();
+		page.gallery.position = 1;
+		page.md5 = "00000000000000000000000000000000";
+		REQUIRE(profile->metadataDatabase()->save(page));
+		page.gallery.position = 2;
+		page.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+		REQUIRE(profile->metadataDatabase()->save(page));
+		// Embedded metadata can change the bytes of a registered file.
+		profile->addMd5(page.md5, "tests/resources/image_1x1.png");
+
+		const QString dest = QDir::toNativeSeparators("tests/resources/tmp/" + page.md5 + ".jpg");
+		ImageDownloader downloader(profile, img, "%md5%.jpg", "tests/resources/tmp", 1, true, false);
+		const auto result = action == "copy" ? Image::SaveResult::Copied : Image::SaveResult::AlreadyExistsMd5;
+		assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, result }}, action == "copy");
+		REQUIRE(img->md5() == page.md5);
+	}
+
+	SECTION("Missing or ambiguous local evidence falls back to the downloaded MD5")
+	{
+		const QString mode = GENERATE(QString("deleted"), QString("ambiguous"), QString("collision"), QString("disabled"), QString("save"));
+		CAPTURE(mode);
+		QSettings *settings = profile->getSettings();
+		settings->setValue("Save/MetadataDatabase", mode != "disabled");
+		settings->setValue("Save/keepDeletedMd5", true);
+		settings->setValue("Save/md5Duplicates", mode == "save" ? "save" : "ignore");
+		auto img = createImage(profile, site, true);
+		auto stored = img->metadataDatabaseEntry();
+		stored.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+		REQUIRE(profile->metadataDatabase()->save(stored));
+		if (mode == "collision") {
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dir.filePath(stored.md5 + ".jpg")));
+		} else {
+			profile->addMd5(stored.md5, mode == "deleted" ? "tests/resources/deleted.jpg" : "tests/resources/image_1x1.png");
+		}
+		if (mode == "ambiguous") {
+			stored.md5 = "00000000000000000000000000000000";
+			REQUIRE(profile->metadataDatabase()->save(stored));
+		}
+
+		const QString md5 = "956ddde86fb5ce85218b21e2f49e5c50";
+		const QString dest = QDir::toNativeSeparators(dir.filePath(md5 + ".jpg"));
+		ImageDownloader downloader(profile, img, "%md5%.jpg", "tests/resources/tmp", 1, true, false);
+		assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::Saved }}, true);
+		REQUIRE(img->md5() == md5);
 	}
 
 	SECTION("RotateExtension")

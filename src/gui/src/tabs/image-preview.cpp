@@ -351,6 +351,8 @@ void ImagePreview::contextSaveImageAs()
 		return QDir::toNativeSeparators(path);
 	};
 
+	// A registered original can supply %md5% before the Save As dialog opens.
+	m_image->restoreMetadataMd5(m_image->preferredDownloadSize());
 	ImageDownloader *downloader;
 	if (format.needTemporaryFile(m_image->tokens(m_profile))) {
 		downloader = new ImageDownloader(m_profile, m_image, chooseDestination, m_downloadQueue);

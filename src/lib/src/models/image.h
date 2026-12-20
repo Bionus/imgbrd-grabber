@@ -5,6 +5,7 @@
 #include <QMetaType>
 #include <QObject>
 #include <QString>
+#include <functional>
 #include "image-size.h"
 #include "loader/downloadable.h"
 #include "loader/token.h"
@@ -81,6 +82,7 @@ class Image : public QObject, public Downloadable
 		void setTemporaryPath(const QString &path, Size size = Size::Full);
 		void setSavePath(const QString &path, Size size = Size::Full);
 		QString savePath(Size size = Size::Full) const;
+		Size preferredDownloadSize() const;
 		Size preferredDisplaySize() const;
 		bool isVideo() const;
 		QString isAnimated() const;
@@ -120,6 +122,8 @@ class Image : public QObject, public Downloadable
 		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
 		// Metadata
+		void restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination = {});
+		void clearMetadataMd5();
 		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
 		bool needsMetadataDetails() const;
 		void saveToMetadataDatabase(bool metadataWritten = true);
@@ -194,6 +198,7 @@ class Image : public QObject, public Downloadable
 		NetworkReply *m_loadDetails = nullptr;
 		// - Data
 		QString mutable m_md5;
+		QString m_metadataMd5;
 		QSharedPointer<Image> m_parentGallery;
 		QMap<Image::Size, QSharedPointer<ImageSize>> m_sizes;
 		QList<QSharedPointer<ImageSize>> m_allSizes;

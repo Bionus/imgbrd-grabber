@@ -1,6 +1,7 @@
 #include "models/metadata-database/metadata-database.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlRecord>
 #include <QVariant>
@@ -86,6 +87,7 @@ MetadataDatabase::~MetadataDatabase()
 	// Queries must be destroyed before removing the connection
 	m_getQuery = QSqlQuery();
 	m_existsQuery = QSqlQuery();
+	m_md5ForPostQuery = QSqlQuery();
 	m_saveQuery = QSqlQuery();
 	m_fillGalleryQuery = QSqlQuery();
 	m_deleteQuery = QSqlQuery();
@@ -187,6 +189,11 @@ bool MetadataDatabase::load()
 	m_getQuery.prepare(QStringLiteral("SELECT * FROM metadata WHERE md5 = ? ORDER BY id"));
 	m_existsQuery = QSqlQuery(m_database);
 	m_existsQuery.prepare(QStringLiteral("SELECT 1 FROM metadata WHERE website = ? AND item = ? AND (? = 0 OR md5 = ?) LIMIT 1"));
+	m_md5ForPostQuery = QSqlQuery(m_database);
+	m_md5ForPostQuery.prepare(QStringLiteral("SELECT MIN(md5) FROM metadata WHERE website = ? AND item = ? "
+		"AND ((gallery_id IS ? AND gallery_position IS ?) "
+		"OR (? AND gallery_id IS NULL AND gallery_position IS NULL AND gallery_count IS NULL)) "
+		"HAVING COUNT(*) = 1"));
 	m_saveQuery = QSqlQuery(m_database);
 	m_saveQuery.prepare(QStringLiteral("INSERT INTO metadata (%1) VALUES (%2) ON CONFLICT(md5, website, item) DO UPDATE SET %3").arg(columns.join(", "), placeholders.join(", "), updates.join(", ")));
 	// A skipped download can complete an existing row without refreshing the post or creating a new one.
@@ -339,6 +346,34 @@ bool MetadataDatabase::exists(const QString &website, const QString &id, const Q
 	const bool found = m_existsQuery.next();
 	m_existsQuery.finish();
 	return found;
+}
+
+// A gallery can share one post ID across several pages. Even for a single
+// page, more than one recorded file means the source may have replaced it.
+QString MetadataDatabase::md5ForPost(const QString &website, const QString &id, const GalleryMetadata &gallery)
+{
+	if (!gallery.isEmpty() && (gallery.id.isEmpty() || gallery.position <= 0)) {
+		return {};
+	}
+	if (website.isEmpty() || id.isEmpty() || !load()) {
+		return {};
+	}
+
+	m_md5ForPostQuery.bindValue(0, website);
+	m_md5ForPostQuery.bindValue(1, id);
+	m_md5ForPostQuery.bindValue(2, gallery.id.isEmpty() ? QVariant() : QVariant(gallery.id));
+	m_md5ForPostQuery.bindValue(3, gallery.position > 0 ? QVariant(gallery.position) : QVariant());
+	// Older databases did not record that a standalone image was a gallery of one.
+	m_md5ForPostQuery.bindValue(4, gallery.id == id && gallery.count == 1 && gallery.position == 1);
+	if (!m_md5ForPostQuery.exec()) {
+		log(QStringLiteral("Error looking up the MD5 of a post: %1").arg(m_md5ForPostQuery.lastError().text()), Logger::Error);
+		return {};
+	}
+
+	const QString md5 = m_md5ForPostQuery.next() ? m_md5ForPostQuery.value(0).toString() : QString();
+	m_md5ForPostQuery.finish();
+	static const QRegularExpression validMd5(QStringLiteral("^[a-fA-F0-9]{32}$"));
+	return validMd5.match(md5).hasMatch() ? md5 : QString();
 }
 
 bool MetadataDatabase::remove(const QString &md5)

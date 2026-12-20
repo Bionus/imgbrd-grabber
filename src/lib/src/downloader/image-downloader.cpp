@@ -93,17 +93,7 @@ bool ImageDownloader::isRunning() const
 
 void ImageDownloader::setSize(Image::Size size)
 {
-	if (size == Image::Size::Unknown) {
-		const bool getOriginals = m_profile->getSettings()->value("Save/downloadoriginals", true).toBool();
-		const bool hasSample = !m_image->url(Image::Size::Sample).isEmpty();
-		if (getOriginals || !hasSample) {
-			m_size = Image::Size::Full;
-		} else {
-			m_size = Image::Size::Sample;
-		}
-	} else {
-		m_size = size;
-	}
+	m_size = size == Image::Size::Unknown ? m_image->preferredDownloadSize() : size;
 }
 
 void ImageDownloader::setBlacklist(Blacklist *blacklist)
@@ -113,6 +103,20 @@ void ImageDownloader::setBlacklist(Blacklist *blacklist)
 
 void ImageDownloader::save()
 {
+	if (!m_force && m_postSave) {
+		m_image->restoreMetadataMd5(m_size, [this]() {
+			const QStringList paths = m_paths.isEmpty() ? m_image->paths(m_filename, m_path, m_count) : m_paths;
+			for (const QString &path : paths) {
+				if (QFileInfo(path).isFile() && containsImage(path)) {
+					return true;
+				}
+			}
+			return false;
+		});
+	} else {
+		m_image->clearMetadataMd5();
+	}
+
 	// Try to build a path first if we don't need tags for the filename, to check for the "same dir" MD5 setting
 	const int filenameTagLevel = m_filename.needExactTags(m_image->parentSite(), m_profile->getSettings());
 	const bool filenameNeedExactTags = filenameTagLevel == 2 || (filenameTagLevel == 1 && m_image->hasUnknownTag());
@@ -561,6 +565,8 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 		}
 	}
 
+	// A new download may contain a replacement file. Hash the bytes we receive.
+	m_image->clearMetadataMd5();
 	m_url = m_image->url(m_size);
 
 	if (m_url.isEmpty()) {

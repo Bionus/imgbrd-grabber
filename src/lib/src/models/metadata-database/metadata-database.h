@@ -62,6 +62,7 @@ class MetadataDatabase
 		bool fillMissingGallery(const QString &md5, const QString &website, const QString &id, const GalleryMetadata &gallery);
 		QList<MetadataDatabaseEntry> get(const QString &md5);
 		bool exists(const QString &website, const QString &id, const QString &md5 = QString());
+		QString md5ForPost(const QString &website, const QString &id, const GalleryMetadata &gallery);
 		bool remove(const QString &md5);
 		int count();
 
@@ -72,6 +73,7 @@ class MetadataDatabase
 		bool m_loaded = false;
 		QSqlQuery m_getQuery;
 		QSqlQuery m_existsQuery;
+		QSqlQuery m_md5ForPostQuery;
 		QSqlQuery m_saveQuery;
 		QSqlQuery m_fillGalleryQuery;
 		QSqlQuery m_deleteQuery;
