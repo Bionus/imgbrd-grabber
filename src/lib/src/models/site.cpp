@@ -376,8 +376,8 @@ static QUrl verificationUrl(const QUrl &request)
 	if (page == "dapi" && action == "post" && query.queryItemValue("q") == "index") {
 		url.setQuery("page=dapi&s=post&q=index");
 	} else if ((page == "post" && (action == "list" || action == "view"))
-		|| (page == "pool" && (action == "list" || action == "show"))
-		|| (page == "favorites" && action == "view") || (page == "tags" && action == "list")) {
+			   || (page == "pool" && (action == "list" || action == "show"))
+			   || (page == "favorites" && action == "view") || (page == "tags" && action == "list")) {
 		url.setQuery("page=" + page + "&s=" + action);
 	}
 	return url;

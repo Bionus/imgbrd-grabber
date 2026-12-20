@@ -67,9 +67,10 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	const QUrl url(site.baseUrl());
 	REQUIRE(site.cookieJar()->setCookiesFromUrl({ QNetworkCookie("cf_clearance", "old") }, url));
 	QByteArray initialRequest;
+	bool routeCleared = false;
 	QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
 		QTcpSocket *socket = server.nextPendingConnection();
-		QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &initialRequest]() {
+		QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &initialRequest, &routeCleared]() {
 			if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
 				return;
 			}
@@ -83,7 +84,7 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 				socket->write("Set-Cookie: cf_clearance=new; Path=/\r\n");
 			}
 			// Keep the challenge visible in the cookie case so navigation can't pass it.
-			if (verified || request.startsWith("GET /posts.xml ")) {
+			if (verified || (!routeCleared && request.startsWith("GET /posts.xml "))) {
 				socket->write("\r\n<html><title>Local | Verification</title><div id='challenge-prompt'>"
 							  "<input id='challenge-checkbox'></div></html>");
 			} else {
@@ -94,7 +95,8 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	});
 
 	const bool withCookie = GENERATE(true, false);
-	QPointer<WebViewWindow> window = new WebViewWindow(&site, nullptr, url.resolved(QUrl("/posts.xml")));
+	const QUrl route = url.resolved(QUrl("/posts.xml"));
+	QPointer<WebViewWindow> window = new WebViewWindow(&site, nullptr, route);
 	auto *view = window->findChild<QWebEngineView*>();
 	QSignalSpy loaded(view, &QWebEngineView::loadFinished);
 	QSignalSpy finished(window, &QDialog::finished);
@@ -103,7 +105,17 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 	REQUIRE(loaded.last().first().toBool());
 	REQUIRE(initialRequest.contains("cf_clearance=old"));
 	REQUIRE_FALSE(finished.wait(200));
-	view->load(url.resolved(QUrl(withCookie ? "/verified" : "/success")));
+	if (withCookie) {
+		view->load(url.resolved(QUrl("/verified")));
+	} else {
+		view->load(url.resolved(QUrl("/help")));
+		REQUIRE(loaded.wait(10000));
+		REQUIRE(loaded.last().first().toBool());
+		REQUIRE_FALSE(finished.wait(200));
+		REQUIRE(finished.isEmpty());
+		routeCleared = true;
+		view->load(route);
+	}
 	REQUIRE(finished.wait(10000));
 	REQUIRE(finished.first().first().toInt() == QDialog::Accepted);
 	if (withCookie) {
