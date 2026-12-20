@@ -78,7 +78,7 @@ WebViewWindow::WebViewWindow(Site *site, QStringList cookies, QWidget *parent)
 }
 
 WebViewWindow::WebViewWindow(const QUrl &url, const QString &callbackScheme, const QString &acceptLanguage, QWidget *parent)
-	: QDialog(parent), ui(new Ui::WebViewWindow)
+	: QDialog(parent), ui(new Ui::WebViewWindow), m_site(nullptr)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
 	ui->setupUi(this);
