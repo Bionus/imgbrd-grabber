@@ -48,12 +48,13 @@ class NetworkReply : public QObject
 		void readyRead();
 		void downloadProgress(qint64 bytesReceived, qint64 bytesTotal);
 		void redirected(const QUrl &url);
+		void verificationPending();
 		void challengeDetected(NetworkReply *reply);
 		void retryRequested();
 		void finished();
 
 	private:
-		bool watchesChallenges() const;
+		bool canDeliver(bool complete = false);
 		bool isChallenge() const;
 		void onFinished();
 
@@ -63,7 +64,10 @@ class NetworkReply : public QObject
 		bool m_post = false;
 		bool m_started = false;
 		bool m_aborted = false;
-		bool m_dataRead = false;
+		enum class Response { Unchecked, Content, Verification };
+		Response m_response = Response::Unchecked;
+		qint64 m_pendingReceived = -1;
+		qint64 m_pendingTotal = -1;
 		enum class Challenge { None, Waiting, Retried, Failed };
 		Challenge m_challenge = Challenge::None;
 		QNetworkReply *m_reply = nullptr;

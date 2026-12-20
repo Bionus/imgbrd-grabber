@@ -371,8 +371,14 @@ static QUrl verificationUrl(const QUrl &request)
 	// search terms or arbitrary query parameters to the browser.
 	QUrl url = request.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
 	const QUrlQuery query(request);
-	if (query.queryItemValue("page") == "dapi" && query.queryItemValue("s") == "post" && query.queryItemValue("q") == "index") {
+	const QString page = query.queryItemValue("page");
+	const QString action = query.queryItemValue("s");
+	if (page == "dapi" && action == "post" && query.queryItemValue("q") == "index") {
 		url.setQuery("page=dapi&s=post&q=index");
+	} else if ((page == "post" && (action == "list" || action == "view"))
+		|| (page == "pool" && (action == "list" || action == "show"))
+		|| (page == "favorites" && action == "view") || (page == "tags" && action == "list")) {
+		url.setQuery("page=" + page + "&s=" + action);
 	}
 	return url;
 }

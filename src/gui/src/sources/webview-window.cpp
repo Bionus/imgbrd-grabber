@@ -31,15 +31,6 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeU
 	QWebEngineCookieStore *cookieStore = profile->cookieStore();
 	auto *cookieJar = m_site->cookieJar();
 	const auto cookies = challenge ? cookieJar->cookiesForUrl(url) : cookieJar->getAllCookies();
-	for (auto cookie : cookies) {
-		if (challenge && !cookie.domain().startsWith('.')) {
-			// WebEngine interprets any explicit domain as including subdomains.
-			cookie.setDomain({});
-			cookieStore->setCookie(cookie, url);
-		} else {
-			cookieStore->setCookie(cookie);
-		}
-	}
 
 	// Timer to de-bounce the saving of the cookies on disk
 	m_saveCookies.setSingleShot(true);
@@ -53,14 +44,16 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeU
 			m_saveCookies.start();
 		}
 	});
-	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, challenge, cookies, url](QNetworkCookie cookie) {
+	connect(cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, challenge, pending = cookies, url](QNetworkCookie cookie) mutable {
 		if (!m_site) {
 			return;
 		}
 		if (challenge) {
-			// Importing old cookies into the temporary profile also fires cookieAdded.
-			for (const auto &original : cookies) {
+			// Skip each import only once. A later refresh can reuse the same value.
+			for (qsizetype i = 0; i < pending.size(); ++i) {
+				const auto &original = pending.at(i);
 				if (cookie.hasSameIdentifier(original) && cookie.value() == original.value()) {
+					pending.removeAt(i);
 					return;
 				}
 			}
@@ -89,6 +82,16 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeU
 			}
 		}
 	});
+
+	for (auto cookie : cookies) {
+		if (challenge && !cookie.domain().startsWith('.')) {
+			// WebEngine interprets any explicit domain as including subdomains.
+			cookie.setDomain({});
+			cookieStore->setCookie(cookie, url);
+		} else {
+			cookieStore->setCookie(cookie);
+		}
+	}
 
 	if (challenge) {
 		setupChallenge(url);
