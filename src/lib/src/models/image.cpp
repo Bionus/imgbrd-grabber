@@ -799,110 +799,6 @@ QString Image::fixExtension(const QString &path, QString &ext, const QString &de
 	return path;
 }
 
-QString Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
-{
-	QString path = originalPath;
-	const auto canWrite = [&destination](const QString &newExt, bool overwrite) {
-		if (!overwrite && destinationExists(destination, newExt)) {
-			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
-			return false;
-		}
-		return true;
-	};
-
-	// FFmpeg
-	if (ext == QStringLiteral("webm")) {
-		const bool remux = m_settings->value("Save/FFmpegRemuxWebmToMp4", false).toBool();
-		const bool convert = m_settings->value("Save/FFmpegConvertWebmToMp4", false).toBool();
-		const bool overwrite = m_settings->value("Save/FFmpegConvertOverwrite", true).toBool();
-		const int timeout = m_settings->value("Save/FFmpegConvertTimeout", 30000).toInt();
-
-		// We can only remux VP9 to MP4 as VP8 is not compatible with the MP4 container and needs conversion instead
-		const bool doRemux = remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9");
-		if ((doRemux || convert) && canWrite("mp4", overwrite)) {
-			path = doRemux
-				? FFmpeg::remux(path, "mp4", overwrite, true, timeout)
-				: FFmpeg::convert(path, "mp4", overwrite, true, timeout);
-			ext = getExtension(path);
-		}
-	}
-
-	// Image conversion
-	const QString targetImgExt = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/to").toString().toLower();
-	const bool imgOverwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
-	if (!targetImgExt.isEmpty() && canWrite(targetImgExt, imgOverwrite)) {
-		const QString backend = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/backend", m_settings->value("Save/ImageConversionBackend", "ImageMagick")).toString();
-		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
-		if (backend == QStringLiteral("ImageMagick")) {
-			path = ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout);
-		} else if (backend == QStringLiteral("FFmpeg")) {
-			path = FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout);
-		}
-		ext = getExtension(path);
-	}
-
-	// Ugoira conversion
-	if (ext == QStringLiteral("zip") && m_settings->value("Save/ConvertUgoira", false).toBool()) {
-		const QString targetUgoiraExt = m_settings->value("Save/ConvertUgoiraFormat", "gif").toString();
-		const bool deleteOriginal = m_settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
-		const bool overwrite = m_settings->value("Save/ConvertUgoiraOverwrite", true).toBool();
-		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
-		if (canWrite(targetUgoiraExt, overwrite)) {
-			path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
-			ext = getExtension(path);
-		}
-	}
-
-	// Metadata
-	#ifdef WIN_FILE_PROPS
-		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
-		if (exts.isEmpty() || exts.contains(ext)) {
-			const auto metadataPropsys = getMetadataPropsys(m_settings);
-			if (m_settings->value("Save/MetadataPropsysClear", false).toBool()) {
-				clearAllWindowsProperties(path);
-			}
-			for (const auto &pair : metadataPropsys) {
-				const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
-				if (!values.isEmpty()) {
-					setWindowsProperty(path, pair.first, values.first());
-				}
-			}
-		}
-	#endif
-	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
-	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext)) {
-		QMap<QString, QString> metadata;
-		const auto metadataExiftool = getMetadataExiftool(m_settings);
-		for (const auto &pair : metadataExiftool) {
-			const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
-			if (!values.isEmpty()) {
-				metadata.insert(pair.first, values.first());
-			}
-		}
-
-		if (!metadata.isEmpty()) {
-			static const QMap<QString, Exiftool::SidecarFile> sidecarFileMapping {
-				{"no", Exiftool::SidecarFile::No},
-				{"on_error", Exiftool::SidecarFile::OnError},
-				{"both", Exiftool::SidecarFile::Both},
-				{"only", Exiftool::SidecarFile::Only},
-			};
-			Exiftool &exiftool = m_profile->getExiftool();
-			exiftool.start();
-			exiftool.setMetadata(
-				path,
-				metadata,
-				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
-				m_settings->value("Save/MetadataExiftoolKeepColorProfile", true).toBool(),
-				sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError),
-				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
-			);
-		}
-	}
-
-	return path;
-}
-
 QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
 {
 	// When processing in place, file modifications are interleaved with the other steps in their historical order
@@ -984,6 +880,115 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 	}
 
 	setSavePath(path, size);
+	return path;
+}
+
+QString Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
+{
+	QString path = originalPath;
+	const auto canWrite = [&destination](const QString &newExt, bool overwrite) {
+		if (!overwrite && destinationExists(destination, newExt)) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
+			return false;
+		}
+		return true;
+	};
+
+	// FFmpeg
+	if (ext == QStringLiteral("webm")) {
+		const bool remuxEnabled = m_settings->value("Save/FFmpegRemuxWebmToMp4", false).toBool();
+		const bool convertEnabled = m_settings->value("Save/FFmpegConvertWebmToMp4", false).toBool();
+		const bool overwrite = m_settings->value("Save/FFmpegConvertOverwrite", true).toBool();
+		const int timeout = m_settings->value("Save/FFmpegConvertTimeout", 30000).toInt();
+		const bool blocked = (remuxEnabled || convertEnabled) && !overwrite && destinationExists(destination, "mp4");
+		const bool remux = remuxEnabled && !blocked;
+		const bool convert = convertEnabled && !blocked;
+
+		// We can only remux VP9 to MP4 as VP8 is not compatible with the MP4 container and needs conversion instead
+		if (remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")) {
+			path = FFmpeg::remux(path, "mp4", overwrite, true, timeout);
+			ext = getExtension(path);
+		} else if (convert) {
+			path = FFmpeg::convert(path, "mp4", overwrite, true, timeout);
+			ext = getExtension(path);
+		} else if (blocked && (convertEnabled || (remuxEnabled && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")))) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `mp4`").arg(destination), Logger::Error);
+		}
+	}
+
+	// Image conversion
+	const QString targetImgExt = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/to").toString().toLower();
+	const bool imgOverwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
+	if (!targetImgExt.isEmpty() && canWrite(targetImgExt, imgOverwrite)) {
+		const QString backend = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/backend", m_settings->value("Save/ImageConversionBackend", "ImageMagick")).toString();
+		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
+		if (backend == QStringLiteral("ImageMagick")) {
+			path = ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout);
+		} else if (backend == QStringLiteral("FFmpeg")) {
+			path = FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout);
+		}
+		ext = getExtension(path);
+	}
+
+	// Ugoira conversion
+	if (ext == QStringLiteral("zip") && m_settings->value("Save/ConvertUgoira", false).toBool()) {
+		const QString targetUgoiraExt = m_settings->value("Save/ConvertUgoiraFormat", "gif").toString();
+		const bool deleteOriginal = m_settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
+		const bool overwrite = m_settings->value("Save/ConvertUgoiraOverwrite", true).toBool();
+		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
+		if (canWrite(targetUgoiraExt, overwrite)) {
+			path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
+			ext = getExtension(path);
+		}
+	}
+
+	// Metadata
+	#ifdef WIN_FILE_PROPS
+		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
+		if (exts.isEmpty() || exts.contains(ext)) {
+			const auto metadataPropsys = getMetadataPropsys(m_settings);
+			if (m_settings->value("Save/MetadataPropsysClear", false).toBool()) {
+				clearAllWindowsProperties(path);
+			}
+			for (const auto &pair : metadataPropsys) {
+				const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
+				if (!values.isEmpty()) {
+					setWindowsProperty(path, pair.first, values.first());
+				}
+			}
+		}
+	#endif
+	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext)) {
+		QMap<QString, QString> metadata;
+		const auto metadataExiftool = getMetadataExiftool(m_settings);
+		for (const auto &pair : metadataExiftool) {
+			const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
+			if (!values.isEmpty()) {
+				metadata.insert(pair.first, values.first());
+			}
+		}
+
+		if (!metadata.isEmpty()) {
+			static const QMap<QString, Exiftool::SidecarFile> sidecarFileMapping {
+				{"no", Exiftool::SidecarFile::No},
+				{"on_error", Exiftool::SidecarFile::OnError},
+				{"both", Exiftool::SidecarFile::Both},
+				{"only", Exiftool::SidecarFile::Only},
+			};
+			Exiftool &exiftool = m_profile->getExiftool();
+			exiftool.start();
+			exiftool.setMetadata(
+				path,
+				metadata,
+				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
+				m_settings->value("Save/MetadataExiftoolKeepColorProfile", true).toBool(),
+				sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError),
+				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+			);
+		}
+	}
+
 	return path;
 }
 
