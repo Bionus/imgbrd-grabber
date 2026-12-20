@@ -1,6 +1,8 @@
 #include "network-reply.h"
+#include <QMetaMethod>
 #include <utility>
 #include "custom-network-access-manager.h"
+#include "functions.h"
 
 
 NetworkReply::NetworkReply(QNetworkRequest request, CustomNetworkAccessManager *manager, QObject *parent)
@@ -52,6 +54,7 @@ QVariant NetworkReply::attribute(QNetworkRequest::Attribute code) const
 QByteArray NetworkReply::readAll()
 {
 	if (m_reply != nullptr) {
+		m_dataRead = true;
 		return m_reply->readAll();
 	}
 	return {};
@@ -73,11 +76,17 @@ QNetworkReply::NetworkError NetworkReply::error() const
 	if (m_aborted) {
 		return QNetworkReply::NetworkError::OperationCanceledError;
 	}
+	if (m_challenge == Challenge::Failed) {
+		return QNetworkReply::ContentAccessDenied;
+	}
 	return QNetworkReply::NetworkError::NoError;
 }
 
 QString NetworkReply::errorString() const
 {
+	if (m_challenge == Challenge::Failed) {
+		return tr("Website verification required.");
+	}
 	if (m_reply != nullptr) {
 		return m_reply->errorString();
 	}
@@ -101,7 +110,7 @@ QByteArray NetworkReply::rawHeader(const QByteArray &headerName) const
 bool NetworkReply::isRunning() const
 {
 	// A reply that hasn't been actually started or aborted yet is considered as running
-	if (!m_started && !m_aborted) {
+	if ((!m_started || timer.isActive() || m_challenge == Challenge::Waiting) && !m_aborted) {
 		return true;
 	}
 
@@ -135,15 +144,66 @@ void NetworkReply::startNow()
 	connect(m_reply, &QNetworkReply::readyRead, this, &NetworkReply::readyRead);
 	connect(m_reply, &QNetworkReply::downloadProgress, this, &NetworkReply::downloadProgress);
 	connect(m_reply, &QNetworkReply::redirected, this, &NetworkReply::redirected);
-	connect(m_reply, &QNetworkReply::finished, this, &NetworkReply::finished);
+	connect(m_reply, &QNetworkReply::finished, this, &NetworkReply::onFinished);
 
 	m_reply->setParent(this);
 }
 
+bool NetworkReply::isChallenge() const
+{
+	if (rawHeader("cf-mitigated").trimmed().compare("challenge", Qt::CaseInsensitive) == 0) {
+		return true;
+	}
+
+	// Older Cloudflare walls may lack cf-mitigated. Ordinary 429/503 responses
+	// still go through the caller's rate-limit handling.
+	const int status = attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	const QByteArray contentType = rawHeader("Content-Type").toLower();
+	if (status == 403 && rawHeader("Server").compare("cloudflare", Qt::CaseInsensitive) == 0
+		&& (contentType.isEmpty() || contentType.startsWith("text/html"))) {
+		return true;
+	}
+	// A verification page can even be served with the requested API's content type.
+	return m_reply->bytesAvailable() > 0 && isChallengePage(m_reply->peek(16384));
+}
+
+void NetworkReply::onFinished()
+{
+	// Never replay a response that has already been streamed to a file.
+	if (!m_aborted && !m_dataRead && isSignalConnected(QMetaMethod::fromSignal(&NetworkReply::challengeDetected)) && isChallenge()) {
+		// Keep verification HTML out of parsers, downloads and rate-limit retries.
+		m_reply->deleteLater();
+		m_reply = nullptr;
+		if (m_challenge == Challenge::None) {
+			m_challenge = Challenge::Waiting;
+			emit challengeDetected(this);
+			return;
+		}
+		m_challenge = Challenge::Failed;
+	}
+	emit finished();
+}
+
+void NetworkReply::resolveChallenge(bool verified)
+{
+	if (m_challenge != Challenge::Waiting || m_aborted) {
+		return;
+	}
+	if (!verified) {
+		m_challenge = Challenge::Failed;
+		emit finished();
+		return;
+	}
+
+	m_challenge = Challenge::Retried;
+	m_started = false;
+	emit retryRequested();
+}
+
 void NetworkReply::abort()
 {
-	// Do nothing if we are already aborted or already running
-	if (m_aborted || (m_reply != nullptr && !m_reply->isRunning())) {
+	// Do nothing if we are already aborted or finished.
+	if (m_aborted || m_challenge == Challenge::Failed || (m_reply != nullptr && !m_reply->isRunning())) {
 		return;
 	}
 

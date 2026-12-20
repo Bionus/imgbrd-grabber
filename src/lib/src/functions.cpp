@@ -1273,6 +1273,17 @@ void renameSettingsKey(QSettings *settings, const QString &before, const QString
 }
 
 
+bool isChallengePage(const QByteArray &data)
+{
+	// Some sites return an HTML verification screen with HTTP 200 instead of XML or JSON.
+	const auto html = data.left(16384).trimmed().toLower();
+	if (!html.startsWith("<!doctype html") && !html.startsWith("<html")) {
+		return false;
+	}
+	return html.contains("window._cf_chl_opt")
+		|| (html.contains("| verification</title>") && html.contains("challenge-prompt") && html.contains("challenge-checkbox"));
+}
+
 /**
  * Helper function to know if a byte array contains HTML.
  * Only performs a basic check and might fail for XML or some differently formatted documents.

@@ -32,6 +32,7 @@ class NetworkReply : public QObject
 		QNetworkReply *networkReply() const;
 		QByteArray rawHeader(const QByteArray &headerName) const;
 		bool isRunning() const;
+		void resolveChallenge(bool verified);
 
 	public slots:
 		void start(int msDelay = 0);
@@ -45,15 +46,23 @@ class NetworkReply : public QObject
 		void readyRead();
 		void downloadProgress(qint64 bytesReceived, qint64 bytesTotal);
 		void redirected(const QUrl &url);
+		void challengeDetected(NetworkReply *reply);
+		void retryRequested();
 		void finished();
 
 	private:
+		bool isChallenge() const;
+		void onFinished();
+
 		QNetworkRequest m_request;
 		QByteArray m_data;
 		CustomNetworkAccessManager *m_manager;
 		bool m_post = false;
 		bool m_started = false;
 		bool m_aborted = false;
+		bool m_dataRead = false;
+		enum class Challenge { None, Waiting, Retried, Failed };
+		Challenge m_challenge = Challenge::None;
 		QNetworkReply *m_reply = nullptr;
 		QTimer timer;
 };

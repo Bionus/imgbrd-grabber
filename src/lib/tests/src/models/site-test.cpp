@@ -1,16 +1,144 @@
 #include <QNetworkCookie>
+#include <QScopeGuard>
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTimer>
 #include "custom-network-access-manager.h"
+#include "functions.h"
 #include "models/profile.h"
 #include "models/site.h"
 #include "models/source.h"
+#include "network/network-reply.h"
+#include "network/persistent-cookie-jar.h"
 #include "tags/tag.h"
 #include "catch.h"
 #include "source-helpers.h"
 
+
+TEST_CASE("Site verification challenges")
+{
+	// Serve only local synthetic replies so we can exercise the HTTP headers and cookie jar.
+	QTcpServer server;
+	REQUIRE(server.listen(QHostAddress::LocalHost));
+	const QString host = "127.0.0.1:" + QString::number(server.serverPort());
+	const QUrl url("http://" + host + "/posts.xml");
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	setupSource("Danbooru (2.0)");
+	const QScopedPointer<Profile> profile(makeProfile());
+	Source source("tests/resources/sites/Danbooru (2.0)");
+	REQUIRE(source.isValid());
+	Site site(host, source.getEngine(), dir.path(), profile.data());
+	site.setAutoLogin(false);
+	site.setSetting("download/throttle_page", 0, 1);
+	site.loadConfig();
+
+	const auto restore = qScopeGuard([testMode = isTestModeEnabled()] { setTestModeEnabled(testMode); });
+	setTestModeEnabled(false);
+	QByteArray response = "403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\n\r\n<html>Blocked</html>";
+	QList<QByteArray> requests;
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+		QTcpSocket *socket = server.nextPendingConnection();
+		QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+			if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
+				return;
+			}
+			requests.append(socket->readAll());
+			socket->write("HTTP/1.1 " + response);
+			socket->disconnectFromHost();
+		});
+	});
+
+	SECTION("Detection requires both the per-site setting and a WebView handler")
+	{
+		const bool enabled = GENERATE(true, false);
+		site.setSetting("challengeDetection", enabled, false);
+		bool prompted = false;
+		if (!enabled) {
+			QObject::connect(profile.data(), &Profile::webChallengeRequested, &site, [&](Site *) { prompted = true; });
+		}
+		auto *reply = site.get(url, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(done.wait());
+		REQUIRE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 403);
+		REQUIRE_FALSE(prompted);
+		REQUIRE(requests.size() == 1);
+	}
+
+	site.setSetting("challengeDetection", true, false);
+	QSignalSpy prompts(profile.data(), &Profile::webChallengeRequested);
+	SECTION("A fresh site cookie is used on the one retry")
+	{
+		response = "503 Service Unavailable\r\nCf-Mitigated: challenge\r\n\r\n";
+		auto *reply = site.get(url, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(prompts.wait());
+		REQUIRE(reply->isRunning());
+		REQUIRE(done.isEmpty());
+		REQUIRE(site.cookieJar()->setCookiesFromUrl({ QNetworkCookie("verified", "yes") }, url));
+		response = "200 OK\r\nContent-Type: text/xml\r\n\r\n<posts/>";
+		site.finishWebChallenge(true);
+		REQUIRE(done.wait());
+		REQUIRE(reply->readAll() == "<posts/>");
+		REQUIRE(requests.size() == 2);
+		REQUIRE(requests.last().contains("verified=yes"));
+		REQUIRE(prompts.size() == 1);
+	}
+	SECTION("Concurrent responses share one prompt and aborting one never retries it")
+	{
+		auto *first = site.get(url, Site::List);
+		auto *second = site.get(url, Site::List);
+		QSignalSpy firstDone(first, &NetworkReply::finished);
+		QSignalSpy secondDone(second, &NetworkReply::finished);
+		QSignalSpy firstBlocked(first, &NetworkReply::challengeDetected);
+		QSignalSpy secondBlocked(second, &NetworkReply::challengeDetected);
+		REQUIRE(firstBlocked.wait());
+		if (secondBlocked.isEmpty()) {
+			REQUIRE(secondBlocked.wait());
+		}
+		REQUIRE(prompts.size() == 1);
+		first->abort();
+		REQUIRE(firstDone.size() == 1);
+		REQUIRE(first->error() == QNetworkReply::OperationCanceledError);
+		site.finishWebChallenge(true);
+		REQUIRE(secondDone.wait());
+		REQUIRE(second->error() == QNetworkReply::ContentAccessDenied);
+		REQUIRE(second->readAll().isEmpty());
+		REQUIRE(firstDone.size() == 1);
+		REQUIRE(prompts.size() == 1);
+		REQUIRE(requests.size() == 3);
+	}
+	SECTION("Closing the window does not prompt again for a fallback API")
+	{
+		auto *reply = site.get(url, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(prompts.wait());
+		site.finishWebChallenge(false);
+		REQUIRE(done.size() == 1);
+		REQUIRE_FALSE(reply->isRunning());
+		reply->abort();
+		REQUIRE(done.size() == 1);
+		auto *fallback = site.get(url.resolved(QUrl("/posts.json")), Site::List);
+		QSignalSpy fallbackDone(fallback, &NetworkReply::finished);
+		REQUIRE(fallbackDone.wait());
+		REQUIRE(prompts.size() == 1);
+		REQUIRE(requests.size() == 2);
+	}
+	SECTION("Broken XML and ordinary HTML are left to the parser")
+	{
+		const QByteArray body = GENERATE(QByteArray("<posts><broken>"), QByteArray("<html><title>Login</title></html>"));
+		response = "200 OK\r\nContent-Type: text/html\r\n\r\n" + body;
+		auto *reply = site.get(url, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(done.wait());
+		REQUIRE(reply->readAll() == body);
+		REQUIRE(prompts.isEmpty());
+	}
+}
 
 TEST_CASE("Site")
 {

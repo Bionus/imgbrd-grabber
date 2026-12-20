@@ -2,6 +2,7 @@
 #define WEBVIEW_WINDOW_H
 
 #include <QDialog>
+#include <QPointer>
 #include <QTimer>
 
 
@@ -19,6 +20,8 @@ class WebViewWindow : public QDialog
 	Q_OBJECT
 
 	public:
+		enum class Mode { Browse, Challenge };
+
 		/**
 		 * A window used to try to load the site's homepage in a web view.
 		 * Will also update the cookies so that they can be used in future "raw" API requests.
@@ -26,7 +29,7 @@ class WebViewWindow : public QDialog
 		 * @param site The site to try to load
 		 * @param parent The parent widget
 		 */
-		explicit WebViewWindow(Site *site, QWidget *parent = nullptr);
+		explicit WebViewWindow(Site *site, QWidget *parent = nullptr, Mode mode = Mode::Browse);
 
 		/**
 		 * A special constructor that will cause the window to close once any of the given cookies is saved.
@@ -51,8 +54,10 @@ class WebViewWindow : public QDialog
 		void cookieFound(const QString &cookieName);
 
 	private:
+		void setupChallenge(const QUrl &url);
 		Ui::WebViewWindow *ui;
-		Site *m_site;
+		QPointer<Site> m_site;
+		bool m_sawChallenge = false;
 		QTimer m_saveCookies;
 		QStringList m_cookies;
 };

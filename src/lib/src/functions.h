@@ -107,6 +107,7 @@ void renameSettingsGroup(QSettings *settings, const QString &before, const QStri
 void renameSettingsKey(QSettings *settings, const QString &before, const QString &after);
 
 bool isHtml(const QByteArray &data);
+bool isChallengePage(const QByteArray &data);
 
 
 

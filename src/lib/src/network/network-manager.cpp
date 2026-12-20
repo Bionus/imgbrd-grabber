@@ -103,6 +103,9 @@ void NetworkManager::next()
 
 	if (!reply.isNull() && reply->isRunning()) {
 		connect(reply, &NetworkReply::finished, this, &NetworkManager::next);
+		connect(reply, &NetworkReply::retryRequested, this, [this, type, reply]() {
+			m_throttlingManager.start(type, reply);
+		});
 		m_throttlingManager.start(type, reply);
 	} else {
 		next();

@@ -76,6 +76,7 @@ class Profile : public QObject
 		void addSource(Source *source);
 		void addSite(Site *site);
 		void removeSite(Site *site);
+		bool canShowWebChallenge() const;
 
 		// Blacklist management
 		void setBlacklistedTags(const Blacklist &blacklist);
@@ -117,6 +118,7 @@ class Profile : public QObject
 		void ignoredChanged();
 		void sitesChanged();
 		void siteDeleted(Site *site);
+		void webChallengeRequested(Site *site);
 		void blacklistChanged();
 		void sourceRegistriesChanged();
 
