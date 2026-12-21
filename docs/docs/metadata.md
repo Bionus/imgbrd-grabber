@@ -122,7 +122,8 @@ If updating existing files is off, Grabber keeps the source record for a success
 
 This allows using tokens that combine the information of all the websites a file was found on, which is mostly useful in metadata:
 
-* `%websites%`, `%websiteids%` and `%websitenames%` list all the websites the file was found on.
+* `%websites%` lists the websites where Grabber found the file. `%websitenames%` lists their display names.
+* `%websiteids%` pairs each website with its post ID. Use `%websiteids:unsafe%` in metadata templates to keep the colon in `site:id`. Otherwise, Grabber replaces it with a space or an underscore.
 * `%merged_all%`, `%merged_artist%`, `%merged_character%`, etc. combine the tags of all those websites.
 * `%merged_date%` is the oldest post date of all those websites, in UTC.
 
