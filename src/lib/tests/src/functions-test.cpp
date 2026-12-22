@@ -442,6 +442,32 @@ TEST_CASE("Functions")
 		REQUIRE(original.readAll() == (cancel ? "previous" : "updated"));
 	}
 
+	SECTION("Publishing a new sidecar preserves a file created during the transfer")
+	{
+		const bool lateArrival = GENERATE(false, true);
+		QTemporaryDir work;
+		QTemporaryDir destination;
+		REQUIRE(work.isValid());
+		REQUIRE(destination.isValid());
+		const QString source = work.filePath("image.xmp");
+		const QString target = destination.filePath("image.xmp");
+		REQUIRE(writeFile(source, "repaired"));
+		{
+			QTemporaryFile output;
+			REQUIRE(prepareNewFile(source, target, output));
+			REQUIRE_FALSE(QFile::exists(target));
+			if (lateArrival) {
+				REQUIRE(writeFile(target, "other program"));
+			}
+			REQUIRE(commitNewFile(output, target) == !lateArrival);
+		}
+
+		QFile published(target);
+		REQUIRE(published.open(QFile::ReadOnly));
+		REQUIRE(published.readAll() == (lateArrival ? "other program" : "repaired"));
+		REQUIRE(QDir(destination.path()).entryList(QDir::Files | QDir::Hidden) == QStringList("image.xmp"));
+	}
+
 	SECTION("GetFileMd5")
 	{
 		REQUIRE(getFileMd5(QString()) == QString());

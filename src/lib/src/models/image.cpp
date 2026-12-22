@@ -13,6 +13,7 @@
 #include <QSettings>
 #include <QSharedPointer>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTimer>
 #include <utility>
 #include "commands/commands.h"
@@ -1176,8 +1177,13 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	// filesystem. Stage both transfers before committing either one.
 	const bool changedMedia = intoFile && fileState(workPath) != fileBefore;
 	const bool changedSidecar = fileState(workSidecar) != sidecarBefore;
+	if (sidecarOnly && (!written || !changedSidecar)) {
+		return false;
+	}
+
 	QSaveFile mediaOutput(target);
 	QSaveFile sidecarOutput(sidecar);
+	QTemporaryFile newSidecar;
 	const auto failed = [&](const QString &source, const QString &destination) {
 		dir.setAutoRemove(false);
 		log(QStringLiteral("Could not update `%1`. The working copy is at `%2`").arg(destination, source), Logger::Error);
@@ -1186,19 +1192,19 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	if (changedMedia && !prepareFileReplacement(workPath, mediaOutput)) {
 		return failed(workPath, target);
 	}
-	if (changedSidecar && sidecarExisted && (QFileInfo(sidecar).isSymbolicLink() || !prepareFileReplacement(workSidecar, sidecarOutput))) {
-		return failed(workSidecar, sidecar);
+	if (changedSidecar) {
+		const bool prepared = sidecarExisted
+			? !QFileInfo(sidecar).isSymbolicLink() && prepareFileReplacement(workSidecar, sidecarOutput)
+			: prepareNewFile(workSidecar, sidecar, newSidecar);
+		if (!prepared) {
+			return failed(workSidecar, sidecar);
+		}
 	}
 
 	// Another program may have edited either file while the copies were in transit.
 	if (fileState(target) != targetBefore || fileState(sidecar) != targetSidecarBefore) {
 		log(QStringLiteral("Not updating the metadata of `%1`, as it was modified by another program").arg(path), Logger::Warning);
 		return false;
-	}
-
-	// A repair must produce a new sidecar and never replace a file created during the scan.
-	if (sidecarOnly) {
-		return written && QFileInfo(workSidecar).size() > 0 && QFile::rename(workSidecar, sidecar);
 	}
 
 	if (changedMedia) {
@@ -1208,7 +1214,7 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		mediaReplaced = true;
 	}
 	if (changedSidecar) {
-		const bool saved = sidecarExisted ? sidecarOutput.commit() : QFile::rename(workSidecar, sidecar);
+		const bool saved = sidecarExisted ? sidecarOutput.commit() : commitNewFile(newSidecar, sidecar);
 		if (!saved) {
 			return failed(workSidecar, sidecar);
 		}
