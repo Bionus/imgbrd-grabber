@@ -5,7 +5,11 @@
 #include <QString>
 
 
+class QSaveFile;
+
+
 bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite = false);
+bool prepareFileReplacement(const QString &sourcePath, QSaveFile &output);
 bool safeCopyFile(const QString &from, const QString &dest, bool backup = false);
 bool safeWriteFile(const QString &filePath, const QByteArray &data, bool backup = false);
 

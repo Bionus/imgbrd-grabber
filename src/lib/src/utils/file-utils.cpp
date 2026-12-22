@@ -1,6 +1,7 @@
 #include "file-utils.h"
 #include "logger.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QString>
@@ -47,6 +48,23 @@ bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite)
 	}
 
 	return true;
+}
+
+// Leave commit to the caller so it can recheck the destination after a long transfer.
+bool prepareFileReplacement(const QString &sourcePath, QSaveFile &output)
+{
+	QFile source(sourcePath);
+	output.setDirectWriteFallback(false);
+	if (!source.open(QIODevice::ReadOnly) || source.size() <= 0 || !output.open(QIODevice::WriteOnly)) {
+		return false;
+	}
+	while (!source.atEnd()) {
+		const QByteArray chunk = source.read(1024 * 1024);
+		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
+			return false;
+		}
+	}
+	return source.error() == QFileDevice::NoError && output.pos() == source.size();
 }
 
 bool safeCopyFile(const QString &from, const QString &filePath, bool backup)
