@@ -4,7 +4,9 @@
 #include <QFont>
 #include <QProcess>
 #include <QRect>
+#include <QSaveFile>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include "functions.h"
 #include "models/profile.h"
@@ -414,6 +416,30 @@ TEST_CASE("Functions")
 	{
 		REQUIRE(fixCloudflareEmails(R"(<a class="dtext-link dtext-wiki-link" href="/wiki_pages/show_or_new?title=idolm%40ster_cinderella_girls"><span class="__cf_email__" data-cfemail="145d505b58595447405146">[email&#160;protected]</span> Cinderella Girls</a>)") == QString(R"(<a class="dtext-link dtext-wiki-link" href="/wiki_pages/show_or_new?title=idolm%40ster_cinderella_girls">IDOLM@STER Cinderella Girls</a>)"));
 		REQUIRE(fixCloudflareEmails(R"(Koshimizu Sachiko on <span class="__cf_email__" data-cfemail="cc9cbea3a6a9afb8e1a5818c9f">[email&#160;protected]</span>)") == QString("Koshimizu Sachiko on Project-iM@S"));
+	}
+
+	SECTION("A cancelled replacement preserves the existing file")
+	{
+		QTemporaryDir dir;
+		REQUIRE(dir.isValid());
+		const QString source = dir.filePath("edited");
+		const QString target = dir.filePath("original");
+		REQUIRE(writeFile(source, "updated"));
+		REQUIRE(writeFile(target, "previous"));
+
+		const bool cancel = GENERATE(true, false);
+		QSaveFile output(target);
+		REQUIRE(prepareFileReplacement(source, output));
+		QFile original(target);
+		REQUIRE(original.open(QFile::ReadOnly));
+		REQUIRE(original.readAll() == "previous");
+		original.close();
+		if (cancel) {
+			output.cancelWriting();
+		}
+		REQUIRE(output.commit() == !cancel);
+		REQUIRE(original.open(QFile::ReadOnly));
+		REQUIRE(original.readAll() == (cancel ? "previous" : "updated"));
 	}
 
 	SECTION("GetFileMd5")
