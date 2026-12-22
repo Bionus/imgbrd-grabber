@@ -244,6 +244,40 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(output.readAll() == previous);
 		}
 
+		SECTION("A retained ZIP does not hide the registered animation from metadata updates")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			settings->setValue("Save/ConvertUgoiraDeleteOriginal", false);
+			settings->setValue("Save/MetadataDatabase", true);
+			settings->setValue("Save/MetadataUpdateExisting", true);
+			settings->setValue("Save/MetadataExiftoolExtensions", "apng");
+			settings->setValue("Save/MetadataExiftoolSidecar", "only");
+			settings->beginWriteArray("Save/MetadataExiftool");
+			settings->setArrayIndex(0);
+			settings->setValue("key", "XMP:Creator");
+			settings->setValue("value", "%id%");
+			settings->endArray();
+
+			REQUIRE(QFile::copy("tests/resources/image_200x200.png", target));
+			const bool registered = GENERATE(false, true);
+			if (registered) {
+				profile->addMd5(img->md5(), target);
+			}
+			const QString sidecar = target + ".xmp";
+			const QList<ImageSaveResult> expected {{ zip, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }};
+			assertDownload(profile, img, &downloader, expected, true, false, false, false);
+			REQUIRE(QFile::exists(sidecar) == registered);
+			REQUIRE(profile->metadataDatabase()->exists(site->url(), "7331", img->md5()) == registered);
+			if (registered) {
+				REQUIRE(QFile::remove(sidecar));
+				settings->setValue("Save/MetadataUpdateExisting", false);
+				assertDownload(profile, img, &downloader, expected, true, false, false, false);
+				REQUIRE(QFileInfo(sidecar).size() > 0);
+			}
+		}
+
 		SECTION("Skip when conversion is disabled")
 		{
 			settings->setValue("Save/ConvertUgoira", false);

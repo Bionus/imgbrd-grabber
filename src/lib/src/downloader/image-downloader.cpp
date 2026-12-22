@@ -32,13 +32,13 @@
  * Trust paths already registered for the source MD5, otherwise hash the existing file,
  * since a filename collision does not mean it contains the requested image.
  */
-void ImageDownloader::registerExistingFiles(const QStringList &paths) const
+void ImageDownloader::registerExistingFiles(const QStringList &paths, bool retryUgoira) const
 {
 	QStringList registered = m_profile->md5Exists(m_image->md5());
 	std::transform(registered.begin(), registered.end(), registered.begin(), QDir::toNativeSeparators);
 	for (const QString &path : paths) {
 		// A retried conversion registers only its output.
-		if (!registered.contains(QDir::toNativeSeparators(path)) && !needsUgoiraConversion(path)) {
+		if (!registered.contains(QDir::toNativeSeparators(path)) && (!retryUgoira || !needsUgoiraConversion(path))) {
 			m_profile->addMd5(getFileMd5(path), path);
 		}
 	}
@@ -322,13 +322,17 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 		return {};
 	}
 
+	const bool databaseEnabled = m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool();
 	QStringList existing;
 	for (const QString &path : paths) {
-		// A retry needs the original ZIP bytes and writes metadata to the animation.
-		if (QFile::exists(path) && !needsUgoiraConversion(path)) {
-			existing.append(path);
+		// Keep the ZIP intact for conversion. When the animation already exists,
+		// check its identity below before refreshing it or repairing its sidecar.
+		QString destination = path;
+		if (QFile::exists(path) && !needsUgoiraConversion(path, databaseEnabled ? &destination : nullptr) && !destination.isEmpty()) {
+			existing.append(destination);
 		}
 	}
+	existing.removeDuplicates();
 	if (existing.isEmpty()) {
 		return {};
 	}
@@ -679,7 +683,7 @@ static bool canReplaceUgoiraOutput(const QSettings *settings)
 		&& settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
 }
 
-bool ImageDownloader::needsUgoiraConversion(const QString &path) const
+bool ImageDownloader::needsUgoiraConversion(const QString &path, QString *existingOutput) const
 {
 	if (!m_postSave || m_force || currentSize() != Image::Size::Full || getExtension(path) != QStringLiteral("zip") || m_image->extension() != QStringLiteral("zip")) {
 		return false;
@@ -689,8 +693,15 @@ bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 		return false;
 	}
 	const QString format = settings->value("Save/ConvertUgoiraFormat", "gif").toString();
-	const QFileInfo target(setExtension(path, format));
-	return !target.exists() || (canReplaceUgoiraOutput(settings) && target.isFile() && !target.isSymLink());
+	const QString output = setExtension(path, format);
+	const QFileInfo target(output);
+	if (!target.exists() || (canReplaceUgoiraOutput(settings) && target.isFile() && !target.isSymLink())) {
+		return true;
+	}
+	if (existingOutput != nullptr) {
+		*existingOutput = target.isFile() && !target.isSymLink() ? output : QString();
+	}
+	return false;
 }
 
 bool ImageDownloader::shouldWriteUgoiraMetadata() const
@@ -855,6 +866,10 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		m_paths = QStringList { path };
 	}
 
+	const bool stage = useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied);
+	// Staged downloads used to register and skip any ZIP discovered after downloading.
+	const bool retryUgoira = !stage || settings->value("Save/MetadataDatabase", false).toBool();
+
 	// Some destinations can already exist, when there are several or when the MD5 was not known before downloading the file
 	// They are registered before updating their metadata, as writing it into a file changes its hash
 	if (m_addMd5 && !m_chooseDestination) {
@@ -865,7 +880,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 			}
 		}
 		if (!existingPaths.isEmpty()) {
-			registerExistingFiles(existingPaths);
+			registerExistingFiles(existingPaths, retryUgoira);
 		}
 	}
 
@@ -873,12 +888,11 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	// Wait for all writes before deciding whether the post needs a retry.
 	const MetadataUpdate update = updateExistingMetadata(m_paths);
 	bool metadataOk = update != MetadataUpdate::Failed;
-	const bool stage = useTemporaryDirectory() && (saveResult == Image::SaveResult::Saved || saveResult == Image::SaveResult::Copied);
 	auto results = stage ? processAndMove(saveResult, metadataOk) : moveAndProcess(saveResult, metadataOk);
 	const bool savedNew = std::any_of(results.constBegin(), results.constEnd(), [saveResult](const ImageSaveResult &file) {
 		return file.result == saveResult;
 	});
-	const bool converted = processExistingFiles(results, metadataOk);
+	const bool converted = retryUgoira && processExistingFiles(results, metadataOk);
 	if (m_chooseDestination && !savedNew && !converted) {
 		m_image->setSavePath(previousPath, size);
 	}

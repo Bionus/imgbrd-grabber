@@ -99,7 +99,9 @@ If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 
-With the metadata database off, retrying a ugoira conversion from a saved ZIP only converts the animation. With the database on, Grabber writes metadata to the animation and records the post for offline repair if the ZIP matches a known MD5 for that post. This applies even when updates to existing files are off, because the animation is new. Updating metadata does not run commands or write log files again.
+If the transfer back fails, check the destination before retrying. Grabber removes the previous file before moving its replacement, so a failed move can leave the destination missing. The error log lists the working copy in a `metadata-…` folder under your temporary directory and the intended destination. If the destination is missing, copy the working file back to that path before clearing the temporary directory.
+
+With the metadata database off, retrying a ugoira conversion from a saved ZIP only converts the animation. With the database on, Grabber writes metadata to the animation and records the post for offline repair if the ZIP matches a known MD5 for that post. This applies even when updates to existing files are off, because the animation is new. If you keep the ZIP, later metadata updates and missing-sidecar repairs check the converted animation against the registered MD5 before writing to it. Updating metadata does not run commands or write log files again.
 
 
 ## Metadata database
