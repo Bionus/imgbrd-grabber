@@ -19,13 +19,29 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 {
 	const QFileInfo file(path);
 	const QString base = file.completeBaseName();
-	// When creating a missing XMP, only the configured extensions can share it.
-	// An existing XMP may belong to a sibling that was enabled in the past.
-	if (!extensions.isEmpty() && !QFileInfo::exists(Exiftool::sidecarPath(path, true))) {
+	if (!extensions.isEmpty()) {
+		// Avoid listing an entire directory on every update, especially on network shares.
+		const auto siblingExists = [&](const QString &ext) {
+			return ext.compare("xmp", Qt::CaseInsensitive) != 0 && ext.compare(file.suffix(), SidecarCaseSensitivity) != 0
+				&& QFileInfo(file.dir().filePath(base + "." + ext)).isFile();
+		};
 		for (const QString &ext : extensions) {
-			if (ext.compare("xmp", Qt::CaseInsensitive) != 0 && ext.compare(file.suffix(), SidecarCaseSensitivity) != 0
-				&& QFileInfo(file.dir().filePath(base + "." + ext)).isFile()) {
+			if (siblingExists(ext)) {
 				return true;
+			}
+		}
+
+		// An existing XMP may belong to a format that was enabled in the past.
+		// Text logs and retained ZIPs only count if explicitly enabled above.
+		if (QFileInfo::exists(Exiftool::sidecarPath(path, true))) {
+			static const QStringList mediaExtensions {
+				"jpg", "jpeg", "png", "gif", "webp", "apng", "avif", "jxl", "bmp", "tif", "tiff", "heic", "heif",
+				"mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv", "flv", "ogv", "swf"
+			};
+			for (const QString &ext : mediaExtensions) {
+				if (!extensions.contains(ext, SidecarCaseSensitivity) && siblingExists(ext)) {
+					return true;
+				}
 			}
 		}
 		return false;

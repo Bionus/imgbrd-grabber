@@ -70,8 +70,10 @@ class ImageDownloader : public QObject
 		void success();
 
 	private:
+		void registerExistingFiles(const QStringList &paths) const;
 		bool needsUgoiraConversion(const QString &path) const;
-		void processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk);
+		bool shouldWriteUgoiraMetadata() const;
+		bool processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk);
 		ImageSaveResult retryUgoiraConversion(const QString &path);
 
 		Profile *m_profile;

@@ -32,13 +32,14 @@
  * Trust paths already registered for the source MD5, otherwise hash the existing file,
  * since a filename collision does not mean it contains the requested image.
  */
-static void registerExistingFiles(Profile *profile, const QString &md5, const QStringList &paths)
+void ImageDownloader::registerExistingFiles(const QStringList &paths) const
 {
-	QStringList registered = profile->md5Exists(md5);
+	QStringList registered = m_profile->md5Exists(m_image->md5());
 	std::transform(registered.begin(), registered.end(), registered.begin(), QDir::toNativeSeparators);
 	for (const QString &path : paths) {
-		if (!registered.contains(QDir::toNativeSeparators(path))) {
-			profile->addMd5(getFileMd5(path), path);
+		// A retried conversion registers only its output.
+		if (!registered.contains(QDir::toNativeSeparators(path)) && !needsUgoiraConversion(path)) {
+			m_profile->addMd5(getFileMd5(path), path);
 		}
 	}
 }
@@ -130,8 +131,9 @@ void ImageDownloader::save()
 	if (existing || (md5action == "ignore" && !m_force && !saveDeleted && !updateDestinations && !updateDuplicate)) {
 		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
-			const int need = metadataNeedExactTags(m_profile->getSettings());
-			if (!m_image->md5().isEmpty() && (m_image->needsMetadataDetails() || need == 2 || (need == 1 && m_image->hasUnknownTag()))) {
+			const bool writeMetadata = shouldWriteUgoiraMetadata();
+			const int need = writeMetadata ? metadataNeedExactTags(m_profile->getSettings()) : 0;
+			if (writeMetadata && (m_image->needsMetadataDetails() || need == 2 || (need == 1 && m_image->hasUnknownTag()))) {
 				m_image->loadDetails();
 			} else {
 				m_image->loadUgoiraDetails();
@@ -322,7 +324,8 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 
 	QStringList existing;
 	for (const QString &path : paths) {
-		if (QFile::exists(path)) {
+		// A retry needs the original ZIP bytes and writes metadata to the animation.
+		if (QFile::exists(path) && !needsUgoiraConversion(path)) {
 			existing.append(path);
 		}
 	}
@@ -487,13 +490,13 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 		if (allExists) {
 			log(QStringLiteral("File already exists: `%1`").arg(m_paths.first()), Logger::Info);
 			if (m_addMd5) {
-				registerExistingFiles(m_profile, m_image->md5(), m_paths);
+				registerExistingFiles(m_paths);
 			}
 			const auto update = detailsFailed ? MetadataUpdate::Skipped : updateExistingMetadata(m_paths);
 			auto results = makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk);
 			bool metadataOk = update != MetadataUpdate::Failed;
-			processExistingFiles(results, metadataOk);
-			if (update == MetadataUpdate::Written) {
+			const bool converted = processExistingFiles(results, metadataOk);
+			if (update == MetadataUpdate::Written || converted) {
 				m_image->saveToMetadataDatabase(metadataOk);
 			}
 			emit saved(m_image, results);
@@ -690,20 +693,35 @@ bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 	return !target.exists() || (canReplaceUgoiraOutput(settings) && target.isFile() && !target.isSymLink());
 }
 
-void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk)
+bool ImageDownloader::shouldWriteUgoiraMetadata() const
 {
-	// retryUgoiraConversion verifies the ZIP if the post has a known MD5.
+	// With the database off a retry just converts the archive, as before.
+	return m_profile->getSettings()->value("Save/MetadataDatabase", false).toBool() && !m_image->md5().isEmpty();
+}
+
+bool ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk)
+{
 	// Check once before any converted output becomes the image's save path.
-	const bool knownMd5 = m_postSave && currentSize() == Image::Size::Full && !m_image->md5().isEmpty();
+	const bool writeMetadata = m_image->extension() == QStringLiteral("zip") && shouldWriteUgoiraMetadata();
+	bool converted = false;
 	for (auto &result : results) {
-		if (result.result == Image::SaveResult::AlreadyExistsDisk && needsUgoiraConversion(result.path)) {
-			result = retryUgoiraConversion(result.path);
-			if (knownMd5 && result.result == Image::SaveResult::Saved && !m_image->updateMetadata(result.path, useTemporaryDirectory())) {
-				log(QStringLiteral("Could not write metadata to the converted animation `%1`").arg(result.path), Logger::Warning);
-				metadataOk = false;
-			}
+		if (result.result != Image::SaveResult::AlreadyExistsDisk || !needsUgoiraConversion(result.path)) {
+			continue;
+		}
+		result = retryUgoiraConversion(result.path);
+		if (!writeMetadata || result.result != Image::SaveResult::Saved) {
+			continue;
+		}
+
+		// The animation is a new download for the metadata database, even
+		// if the ZIP predates the database and updates are turned off.
+		converted = true;
+		if (!m_image->updateMetadata(result.path, useTemporaryDirectory())) {
+			log(QStringLiteral("Could not write metadata to the converted animation `%1`").arg(result.path), Logger::Warning);
+			metadataOk = false;
 		}
 	}
+	return converted;
 }
 
 static bool saveUgoiraOutput(const QString &converted, const QString &target, bool replace)
@@ -847,7 +865,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 			}
 		}
 		if (!existingPaths.isEmpty()) {
-			registerExistingFiles(m_profile, m_image->md5(), existingPaths);
+			registerExistingFiles(existingPaths);
 		}
 	}
 
@@ -860,13 +878,11 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 	const bool savedNew = std::any_of(results.constBegin(), results.constEnd(), [saveResult](const ImageSaveResult &file) {
 		return file.result == saveResult;
 	});
-	if (stage) {
-		processExistingFiles(results, metadataOk);
-	}
-	if (m_chooseDestination && !savedNew) {
+	const bool converted = processExistingFiles(results, metadataOk);
+	if (m_chooseDestination && !savedNew && !converted) {
 		m_image->setSavePath(previousPath, size);
 	}
-	if (m_postSave && (update == MetadataUpdate::Written || savedNew)) {
+	if (m_postSave && (update == MetadataUpdate::Written || savedNew || converted)) {
 		m_image->saveToMetadataDatabase(metadataOk);
 	}
 	return results;
@@ -937,10 +953,6 @@ QList<ImageSaveResult> ImageDownloader::moveAndProcess(Image::SaveResult saveRes
 			metadataOk = metadataOk && processed.metadataWritten;
 		}
 		result.append({ path, size, saveResult });
-	}
-
-	if (suffix.isEmpty()) {
-		processExistingFiles(result, metadataOk);
 	}
 
 	if (!moved) {

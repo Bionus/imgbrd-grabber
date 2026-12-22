@@ -965,13 +965,17 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(QFile::copy(source, folder.filePath("photo.png")));
 			REQUIRE(profile->getExiftool().start());
 			REQUIRE(profile->getExiftool().setMetadata(sidecar, {{ "XMP:Creator", "sibling" }}, false, true, Exiftool::SidecarFile::No));
-			const QString before = getFileMd5(sidecar);
+			QFile xmp(sidecar);
+			REQUIRE(xmp.open(QFile::ReadOnly));
+			const QByteArray before = xmp.readAll();
+			xmp.close();
 			REQUIRE_FALSE(before.isEmpty());
 
 			auto img = createImage(profile, site);
 			ImageDownloader downloader(profile, img, QStringList { dest }, 1, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::Copied }}, true);
-			REQUIRE(getFileMd5(sidecar) == before);
+			REQUIRE(xmp.open(QFile::ReadOnly));
+			REQUIRE(xmp.readAll() == before);
 			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty());
 		}
 
@@ -1569,17 +1573,19 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	if (removeZip) {
 		profile->addMd5(md5, zip);
 	}
-	const bool checkSidecar = format == "gif" && !Exiftool::version().isEmpty();
+	const bool databaseEnabled = format == "gif";
+	const bool checkSidecar = (databaseEnabled || (format == "webm" && !removeZip)) && !Exiftool::version().isEmpty();
 	if (checkSidecar) {
-		settings->setValue("Save/MetadataDatabase", true);
-		settings->setValue("Save/MetadataUpdateExisting", true);
+		settings->setValue("Save/MetadataDatabase", databaseEnabled);
+		settings->setValue("Save/MetadataUpdateExisting", replace);
+		settings->setValue("Save/MetadataExiftoolExtensions", "gif webm");
 		settings->setValue("Save/MetadataExiftoolSidecar", "only");
 		settings->beginWriteArray("Save/MetadataExiftool");
 		settings->setArrayIndex(0);
 		settings->setValue("key", "XMP:Creator");
 		settings->setValue("value", "%id%");
 		settings->endArray();
-		if (verified) {
+		if (replace) {
 			REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
 		}
 	}
@@ -1596,9 +1602,11 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	REQUIRE(QFile::exists(other));
 	REQUIRE(QFile::exists(zip) == !removeZip);
 	REQUIRE(profile->md5Exists(md5).contains(target));
-	REQUIRE(profile->md5Exists(md5).contains(zip) == !removeZip);
+	REQUIRE_FALSE(profile->md5Exists(md5).contains(zip));
 	if (checkSidecar) {
-		REQUIRE((QFileInfo(target + ".xmp").size() > 0) == verified);
+		const bool expected = databaseEnabled && verified;
+		REQUIRE((QFileInfo(target + ".xmp").size() > 0) == expected);
+		REQUIRE(profile->metadataDatabase()->exists(site->url(), "7331", md5) == expected);
 	}
 
 	if (format == "webp") {

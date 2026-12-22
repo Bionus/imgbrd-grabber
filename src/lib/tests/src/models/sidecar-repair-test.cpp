@@ -145,6 +145,13 @@ TEST_CASE("A shared XMP name is ambiguous only while both media files exist")
 	const auto remaining = scan();
 	REQUIRE(remaining.size() == 1);
 	REQUIRE(remaining.first().md5 == "first");
+
+	// Companion files only count when their extensions are enabled.
+	REQUIRE(QFile(dir.filePath("photo.xmp")).open(QFile::WriteOnly));
+	REQUIRE(QFile(dir.filePath("photo.txt")).open(QFile::WriteOnly));
+	REQUIRE(QFile(dir.filePath("photo.zip")).open(QFile::WriteOnly));
+	REQUIRE_FALSE(hasSharedSidecar(jpg, extensions));
+	REQUIRE(hasSharedSidecar(jpg, { "jpg", "zip" }));
 }
 
 TEST_CASE("Sidecar scans distinguish a missing folder from an empty folder")
