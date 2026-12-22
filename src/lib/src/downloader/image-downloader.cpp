@@ -131,7 +131,7 @@ void ImageDownloader::save()
 		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
 			const int need = metadataNeedExactTags(m_profile->getSettings());
-			if (m_image->needsMetadataDetails() || need == 2 || (need == 1 && m_image->hasUnknownTag())) {
+			if (!m_image->md5().isEmpty() && (m_image->needsMetadataDetails() || need == 2 || (need == 1 && m_image->hasUnknownTag()))) {
 				m_image->loadDetails();
 			} else {
 				m_image->loadUgoiraDetails();
@@ -692,11 +692,13 @@ bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 
 void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk)
 {
+	// retryUgoiraConversion verifies the ZIP if the post has a known MD5.
+	// Check once before any converted output becomes the image's save path.
+	const bool knownMd5 = m_postSave && currentSize() == Image::Size::Full && !m_image->md5().isEmpty();
 	for (auto &result : results) {
 		if (result.result == Image::SaveResult::AlreadyExistsDisk && needsUgoiraConversion(result.path)) {
 			result = retryUgoiraConversion(result.path);
-			// A recorded ZIP says nothing about metadata on the newly created animation.
-			if (result.result == Image::SaveResult::Saved && !m_image->updateMetadata(result.path, useTemporaryDirectory())) {
+			if (knownMd5 && result.result == Image::SaveResult::Saved && !m_image->updateMetadata(result.path, useTemporaryDirectory())) {
 				log(QStringLiteral("Could not write metadata to the converted animation `%1`").arg(result.path), Logger::Warning);
 				metadataOk = false;
 			}
