@@ -80,14 +80,14 @@ By default, files that already exist are skipped. If you enabled the [metadata d
 
 Grabber tracks each file by MD5 and updates it once per post ID on each website. Two posts on the same website can each contribute tags for the same file. For example, an image downloaded from Danbooru then found on Gelbooru will be updated once with Gelbooru's tags. If you have several copies of the same image, only the ones at the destination of the current download are updated, or all of them if it is skipped because of the "Don't save" setting.
 
-Since tags mostly change shortly after a post is uploaded, you can also check "Also refresh posts younger than" a given number of days: posts already fetched from the current website are then updated again while they are younger than that. The post date is used. If the post has none, the oldest post date of the other websites the file was found on is used, and otherwise the file's modification date.
+Since tags mostly change shortly after a post is uploaded, you can also check "Also refresh posts younger than" a given number of days: posts already fetched from the current website are then updated again while they are younger than that. Grabber uses the current post date, including its saved date if a search omits it. If the post has none, the oldest post date of the other websites the file was found on is used, and otherwise the file's modification date.
 
 | Post for this file on this website | Refresh disabled | Refresh enabled |
 |---|---|---|
 | New post ID | Updated once | Updated once |
 | Previously recorded post ID | Skipped | Updated if the post is younger than the given number of days |
 
-Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement.
+When the metadata database is enabled, the viewer checks the file before using it as a local copy. A matching filename alone cannot identify a post. Grabber checks the content of unregistered files against the source MD5. It trusts existing MD5 registrations because writing metadata can change the file's hash. If you replace a file at a registered path, a stale entry can cause Grabber to update the replacement.
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
@@ -95,18 +95,18 @@ When the sidecar files setting is "Only sidecar", the sidecar file holds all the
 
 For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
 
-If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. Grabber skips the update when two eligible files share that name. This can also happen with a converted animation and its original ZIP when both extensions are enabled. Include the extension to give each file its own sidecar.
+If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. When two eligible files share that name, Grabber skips the metadata update for an existing file. For a new download, it saves the media and leaves the shared sidecar alone. This can also happen with a converted animation and its original ZIP when both extensions are enabled. Include the extension to give each file its own sidecar.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 
-Note that this does not run commands or write log files again.
+When Grabber successfully retries a ugoira conversion from a saved ZIP, it writes metadata to the new animation even if the ZIP already has a database entry. Updating metadata does not run commands or write log files again.
 
 
 ## Metadata database
 
 If you check "Keep a database of the metadata of all the sources of each file", Grabber stores post and gallery information in `metadata.sqlite` in your profile folder. Files are identified by their MD5, so the same file found on several websites will have one row per post on each website.
 
-When a website such as Pixiv omits the MD5, Grabber can reuse the saved MD5 for an original image. Grabber looks up the website and post ID. For galleries, it also matches the gallery ID and the image's position within the gallery. The lookup must return exactly one MD5. A file registered for that MD5 must still exist, or the file at the expected destination must have the same MD5.
+When a website such as Pixiv omits the MD5, Grabber can reuse the saved MD5 for an original image. It skips this lookup for sources that need more than a post ID to identify a post, such as a service and user on Kemono. Grabber looks up the website and post ID. For galleries, it also matches the gallery ID and the image's position within the gallery. The lookup must return exactly one MD5. A file registered for that MD5 must still exist, or the file at the expected destination must have the same MD5.
 
 This lets Grabber resolve `%md5%` filenames without downloading the image again, even when metadata updates are off. For example, if only image 5 of 30 failed to download, Grabber can skip the other 29 when you retry the gallery.
 

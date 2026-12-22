@@ -9,6 +9,14 @@
 
 class Profile;
 
+// Keep the original spelling for file operations and compare names conservatively
+// on platforms where the default filesystem ignores case.
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+	static constexpr auto SidecarCaseSensitivity = Qt::CaseInsensitive;
+#else
+	static constexpr auto SidecarCaseSensitivity = Qt::CaseSensitive;
+#endif
+
 struct MissingSidecar
 {
 	QString path;

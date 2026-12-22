@@ -403,6 +403,7 @@ int MetadataDatabase::count()
 	}
 
 	const int idVal = m_countQuery.record().indexOf("cnt");
-	m_countQuery.next();
-	return m_countQuery.value(idVal).toInt();
+	const int count = m_countQuery.next() ? m_countQuery.value(idVal).toInt() : -1;
+	m_countQuery.finish();
+	return count;
 }

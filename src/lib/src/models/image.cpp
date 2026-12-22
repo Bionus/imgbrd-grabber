@@ -1,4 +1,3 @@
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
@@ -33,6 +32,7 @@
 #include "models/page.h"
 #include "models/pool.h"
 #include "models/profile.h"
+#include "models/sidecar-repair.h"
 #include "models/site.h"
 #include "network/network-reply.h"
 #include "tags/tag.h"
@@ -1020,7 +1020,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 
 	#ifdef WIN_FILE_PROPS
 		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
-		if (!sidecarOnly && (exts.isEmpty() || exts.contains(ext))) {
+		if (!sidecarOnly && (exts.isEmpty() || exts.contains(ext, SidecarCaseSensitivity))) {
 			const auto metadataPropsys = getMetadataPropsys(m_settings);
 
 			// Files that can't be written to (used by another program...) are tried again later, unlike properties they don't support
@@ -1030,13 +1030,13 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				ok = false;
 			}
 
-			if (clear) {
-				clearAllWindowsProperties(path);
+			if (clear && clearAllWindowsProperties(path) == WindowsPropertyResult::CommitFailed) {
+				ok = false;
 			}
 			for (const auto &pair : metadataPropsys) {
 				const QStringList values = expand(pair.second);
-				if (!values.isEmpty()) {
-					setWindowsProperty(path, pair.first, values.first());
+				if (!values.isEmpty() && setWindowsProperty(path, pair.first, values.first()) == WindowsPropertyResult::CommitFailed) {
+					ok = false;
 				}
 			}
 		}
@@ -1045,7 +1045,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 	#endif
 
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
-	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext)) {
+	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext, SidecarCaseSensitivity)) {
 		QMap<QString, QString> metadata;
 		const auto metadataExiftool = getMetadataExiftool(m_settings);
 		for (const auto &pair : metadataExiftool) {
@@ -1062,14 +1062,27 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				{"both", Exiftool::SidecarFile::Both},
 				{"only", Exiftool::SidecarFile::Only},
 			};
+			const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
+			auto mode = sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError);
+			if (omitExtension && mode != Exiftool::SidecarFile::No && hasSharedSidecar(path, exiftoolExts)) {
+				// A new download can share its XMP with a different file already on disk.
+				log(QStringLiteral("Skipping shared sidecar for `%1`").arg(path), Logger::Warning);
+				if (mode == Exiftool::SidecarFile::Only) {
+					return false;
+				}
+				if (mode == Exiftool::SidecarFile::Both) {
+					ok = false;
+				}
+				mode = Exiftool::SidecarFile::No;
+			}
 			Exiftool &exiftool = m_profile->getExiftool();
 			const bool written = !exiftool.start() || exiftool.setMetadata(
 				path,
 				metadata,
 				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
 				m_settings->value("Save/MetadataExiftoolKeepColorProfile", true).toBool(),
-				sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError),
-				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+				mode,
+				omitExtension
 			);
 			if (!written) {
 				ok = false;
@@ -1087,13 +1100,13 @@ bool Image::writesMetadataIntoFile(const QString &ext) const
 {
 	#ifdef WIN_FILE_PROPS
 		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
-		if ((exts.isEmpty() || exts.contains(ext)) && (m_settings->value("Save/MetadataPropsysClear", false).toBool() || !getMetadataPropsys(m_settings).isEmpty())) {
+		if ((exts.isEmpty() || exts.contains(ext, SidecarCaseSensitivity)) && (m_settings->value("Save/MetadataPropsysClear", false).toBool() || !getMetadataPropsys(m_settings).isEmpty())) {
 			return true;
 		}
 	#endif
 
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
-	return (exiftoolExts.isEmpty() || exiftoolExts.contains(ext))
+	return (exiftoolExts.isEmpty() || exiftoolExts.contains(ext, SidecarCaseSensitivity))
 		&& !getMetadataExiftool(m_settings).isEmpty()
 		&& m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("only");
 }
@@ -1156,8 +1169,18 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
-	const auto fileBefore = fileState(workPath);
-	const auto sidecarBefore = fileState(workSidecar);
+	// Same-length edits can finish in the same filesystem clock tick as the copy.
+	// Mark only the private copies so those writes are observable after processing.
+	const auto prepareCopy = [&](const QString &file) {
+		QFile copy(file);
+		if (copy.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+			copy.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1), QFileDevice::FileModificationTime);
+			copy.close();
+		}
+		return fileState(file);
+	};
+	const auto fileBefore = prepareCopy(workPath);
+	const auto sidecarBefore = prepareCopy(workSidecar);
 
 	const bool written = writeMetadata(workPath, ext, downloadDate, sidecarOnly);
 
@@ -1206,7 +1229,7 @@ QString Image::onlySidecarPath(const QString &path) const
 	}
 
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
-	if (!exiftoolExts.isEmpty() && !exiftoolExts.contains(getExtension(path))) {
+	if (!exiftoolExts.isEmpty() && !exiftoolExts.contains(getExtension(path), SidecarCaseSensitivity)) {
 		return QString();
 	}
 
@@ -1287,6 +1310,15 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 		return false;
 	}
 
+	const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+		&& m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("no")
+		&& !getMetadataExiftool(m_settings).isEmpty();
+	const auto extensions = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	if (omitExtension && (extensions.isEmpty() || extensions.contains(QFileInfo(path).suffix(), SidecarCaseSensitivity)) && hasSharedSidecar(path, extensions)) {
+		log(QStringLiteral("Skipping metadata update for `%1` because another file uses the same sidecar").arg(path), Logger::Warning);
+		return false;
+	}
+
 	log(QStringLiteral("Updating metadata of `%1`").arg(path), Logger::Info);
 
 	// Read missing dimensions from the media even when only the sidecar will be staged.
@@ -1298,7 +1330,11 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 		}
 	}
 
-	const QDateTime previousDate = QFileInfo(path).lastModified();
+	const QFileInfo before(path);
+	const QDateTime previousDate = before.lastModified();
+	#ifdef Q_OS_WIN
+		const QDateTime previousBirth = before.birthTime();
+	#endif
 	bool mediaReplaced = false;
 	// A repair must never overwrite a sidecar created while Exiftool is running.
 	const bool ok = (sidecarOnly || useTemporaryDirectory)
@@ -1320,7 +1356,16 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 	if (date.isValid()) {
 		setFileCreationDate(path, date);
 	} else if (previousDate.isValid()) {
-		setFileCreationDate(path, previousDate);
+		// Metadata writers can replace the file. Preserve distinct creation and modification times.
+		QFile file(path);
+		if (file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+			file.setFileTime(previousDate, QFileDevice::FileModificationTime);
+			#ifdef Q_OS_WIN
+				if (previousBirth.isValid()) {
+					file.setFileTime(previousBirth, QFileDevice::FileBirthTime);
+				}
+			#endif
+		}
 	}
 
 	return ok;
@@ -1338,37 +1383,34 @@ QString Image::fileDateMode(QSettings *settings)
 	return settings->value("Save/fileDate", def).toString();
 }
 
-/**
- * Get the oldest post date of all the known sources for this image's file.
- * Falls back to the current post date if the metadata database is disabled.
- */
-QDateTime Image::originalDate(Profile *profile) const
+// A search can omit a date previously loaded from the post's details page.
+// Prefer that post for refresh age and source dates, or use the oldest known date.
+QDateTime Image::metadataDate(Profile *profile, bool preferCurrentPost) const
 {
-	QDateTime ret;
+	if (preferCurrentPost && createdAt().isValid()) {
+		return createdAt();
+	}
+
+	QDateTime oldest;
 	for (const MetadataDatabaseEntry &entry : knownSources(profile)) {
-		if (entry.date.isValid() && (!ret.isValid() || entry.date < ret)) {
-			ret = entry.date;
+		if (!entry.date.isValid()) {
+			continue;
+		}
+		if (preferCurrentPost && entry.website == m_parentSite->url() && entry.id == QString::number(m_id)) {
+			return entry.date;
+		}
+		if (!oldest.isValid() || entry.date < oldest) {
+			oldest = entry.date;
 		}
 	}
-	return ret;
+	return oldest;
 }
 
-/**
- * Get the date to give to saved files, depending on the settings.
- * Missing dates fall back to the next one: source date, original date, download date.
- * An invalid date means that the date of the file should not be changed (download date).
- */
 QDateTime Image::fileDate(Profile *profile) const
 {
 	const QString mode = fileDateMode(profile->getSettings());
-	if (mode == QLatin1String("source")) {
-		const QDateTime sourceDate = m_data.value("date").toDateTime();
-		if (sourceDate.isValid()) {
-			return sourceDate;
-		}
-	}
 	if (mode == QLatin1String("source") || mode == QLatin1String("original")) {
-		return originalDate(profile);
+		return metadataDate(profile, mode == QLatin1String("source"));
 	}
 	return {};
 }
@@ -1779,8 +1821,15 @@ void Image::clearMetadataMd5()
 void Image::restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination)
 {
 	clearMetadataMd5();
-	if (size != Size::Full || !m_id || m_isGallery || !m_settings->value("Save/MetadataDatabase", false).toBool() || !md5().isEmpty()) {
+	if (size != Size::Full || !m_id || m_isGallery || !m_settings->value("Save/MetadataDatabase", false).toBool() || !m_md5.isEmpty()) {
 		return;
+	}
+
+	// On Kemono, for example, different users and services can share a numeric post ID.
+	for (auto it = m_identity.constBegin(); it != m_identity.constEnd(); ++it) {
+		if (it.key() != "id" && it.key() != "md5") {
+			return;
+		}
 	}
 
 	MetadataDatabase *database = m_profile->metadataDatabase();
@@ -1793,6 +1842,16 @@ void Image::restoreMetadataMd5(Size size, const std::function<bool()> &matchesDe
 	}
 	refreshTokens();
 
+	// The viewer may already have loaded a registered copy whose embedded
+	// metadata changed its bytes. Never override a different, fresh download.
+	const QString localPath = savePath();
+	if (!localPath.isEmpty() && QFileInfo(localPath).isFile()) {
+		if (!matchesFile(localPath)) {
+			clearMetadataMd5();
+		}
+		return;
+	}
+
 	// A retained MD5 for a deleted file is not evidence of a local copy.
 	for (const QString &path : m_profile->md5Exists(m_metadataMd5)) {
 		if (QFileInfo(path).isFile()) {
@@ -1804,6 +1863,28 @@ void Image::restoreMetadataMd5(Size size, const std::function<bool()> &matchesDe
 	if (!matchesDestination || !matchesDestination()) {
 		clearMetadataMd5();
 	}
+}
+
+/**
+ * Check that an existing file contains this image, since a filename collision does not mean that it does.
+ * Paths registered for its MD5 are trusted, as writing metadata into a file changes its hash.
+ * Without MD5 (some websites don't provide it, so it's only known after downloading the file), there is no way to know.
+ */
+bool Image::matchesFile(const QString &path) const
+{
+	const QString hash = md5();
+	if (hash.isEmpty()) {
+		return false;
+	}
+
+	const QString nativePath = QDir::toNativeSeparators(path);
+	for (const QString &registered : m_profile->md5Exists(hash)) {
+		if (QDir::toNativeSeparators(registered) == nativePath) {
+			return true;
+		}
+	}
+
+	return QString::compare(getFileMd5(path), hash, Qt::CaseInsensitive) == 0;
 }
 
 QString Image::md5forced() const

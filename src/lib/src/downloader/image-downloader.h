@@ -42,7 +42,6 @@ class ImageDownloader : public QObject
 		QList<ImageSaveResult> makeResult(const QStringList &paths, Image::SaveResult result) const;
 		QList<ImageSaveResult> afterTemporarySave(Image::SaveResult saveResult);
 		bool shouldUpdateMetadata(const QStringList &paths = {}) const;
-		bool containsImage(const QString &path) const;
 		void fillMissingGallery(const QStringList &paths) const;
 		QStringList metadataToUpdate(const QStringList &paths, bool *sidecarOnly = nullptr) const;
 
@@ -72,7 +71,7 @@ class ImageDownloader : public QObject
 
 	private:
 		bool needsUgoiraConversion(const QString &path) const;
-		void processExistingFiles(QList<ImageSaveResult> &results);
+		void processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk);
 		ImageSaveResult retryUgoiraConversion(const QString &path);
 
 		Profile *m_profile;
