@@ -352,6 +352,7 @@ void ImagePreview::contextSaveImageAs()
 	};
 
 	// A registered original can supply %md5% before the Save As dialog opens.
+	const bool hadMd5 = !m_image->md5().isEmpty();
 	m_image->restoreMetadataMd5(m_image->preferredDownloadSize());
 	ImageDownloader *downloader;
 	if (format.needTemporaryFile(m_image->tokens(m_profile))) {
@@ -359,6 +360,9 @@ void ImagePreview::contextSaveImageAs()
 	} else {
 		const QString path = chooseDestination();
 		if (path.isEmpty()) {
+			if (preview && !hadMd5) {
+				m_image->clearMetadataMd5();
+			}
 			return;
 		}
 		downloader = new ImageDownloader(m_profile, m_image, { path }, 1, true, true, m_downloadQueue, true, false, Image::Size::Unknown, true, true);

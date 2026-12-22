@@ -1,5 +1,4 @@
 #include "downloader/image-downloader.h"
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -28,17 +27,6 @@
 #include "network/network-reply.h"
 
 
-static QString fileMd5(const QString &path)
-{
-	QCryptographicHash hash(QCryptographicHash::Md5);
-	QFile f(path);
-	if (!f.open(QFile::ReadOnly) || !hash.addData(&f)) {
-		return {};
-	}
-	return hash.result().toHex();
-}
-
-
 /**
  * Register existing destination files that may be missing from the MD5 database.
  * Trust paths already registered for the source MD5, otherwise hash the existing file,
@@ -50,7 +38,7 @@ static void registerExistingFiles(Profile *profile, const QString &md5, const QS
 	std::transform(registered.begin(), registered.end(), registered.begin(), QDir::toNativeSeparators);
 	for (const QString &path : paths) {
 		if (!registered.contains(QDir::toNativeSeparators(path))) {
-			profile->addMd5(fileMd5(path), path);
+			profile->addMd5(getFileMd5(path), path);
 		}
 	}
 }
@@ -107,7 +95,7 @@ void ImageDownloader::save()
 		m_image->restoreMetadataMd5(m_size, [this]() {
 			const QStringList paths = m_paths.isEmpty() ? m_image->paths(m_filename, m_path, m_count) : m_paths;
 			for (const QString &path : paths) {
-				if (QFileInfo(path).isFile() && containsImage(path)) {
+				if (QFileInfo(path).isFile() && m_image->matchesFile(path)) {
 					return true;
 				}
 			}
@@ -142,7 +130,12 @@ void ImageDownloader::save()
 	if (existing || (md5action == "ignore" && !m_force && !saveDeleted && !updateDestinations && !updateDuplicate)) {
 		if (retryUgoira) {
 			connect(m_image.data(), &Image::finishedLoadingTags, this, &ImageDownloader::loadedSave);
-			m_image->loadUgoiraDetails();
+			const int need = metadataNeedExactTags(m_profile->getSettings());
+			if (m_image->needsMetadataDetails() || need == 2 || (need == 1 && m_image->hasUnknownTag())) {
+				m_image->loadDetails();
+			} else {
+				m_image->loadUgoiraDetails();
+			}
 		} else {
 			loadedSave(Image::LoadTagsResult::Ok);
 		}
@@ -290,11 +283,7 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 		return false;
 	}
 
-	// Use the post date, or the oldest date of the other known sources of the file if the image doesn't have one
-	QDateTime date = m_image->createdAt();
-	if (!date.isValid()) {
-		date = m_image->originalDate(m_profile);
-	}
+	QDateTime date = m_image->metadataDate(m_profile, true);
 
 	// Fallback to the file modification date, which is either the date set when saving it or the download date, as updating metadata doesn't change it
 	// We don't use the creation date as only Windows can set it, and Exiftool resets it on other platforms when writing metadata
@@ -314,28 +303,6 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 	}
 
 	return date.secsTo(QDateTime::currentDateTime()) <= static_cast<qint64>(maxAge) * 24 * 60 * 60;
-}
-
-/**
- * Check that an existing file contains this image, since a filename collision does not mean that it does.
- * Paths registered for its MD5 are trusted, as writing metadata into a file changes its hash.
- * Without MD5 (some websites don't provide it, so it's only known after downloading the file), there is no way to know.
- */
-bool ImageDownloader::containsImage(const QString &path) const
-{
-	const QString md5 = m_image->md5();
-	if (md5.isEmpty()) {
-		return false;
-	}
-
-	const QString nativePath = QDir::toNativeSeparators(path);
-	for (const QString &registered : m_profile->md5Exists(md5)) {
-		if (QDir::toNativeSeparators(registered) == nativePath) {
-			return true;
-		}
-	}
-
-	return QString::compare(fileMd5(path), md5, Qt::CaseInsensitive) == 0;
 }
 
 /**
@@ -379,7 +346,7 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 		}
 
 		// Never write the metadata of this image into another one
-		if (!containsImage(path)) {
+		if (!m_image->matchesFile(path)) {
 			log(QStringLiteral("Not updating the metadata of `%1`, as it may be another image").arg(path), Logger::Debug);
 			continue;
 		}
@@ -408,7 +375,7 @@ void ImageDownloader::fillMissingGallery(const QStringList &paths) const
 		return;
 	}
 	for (const QString &path : paths) {
-		if (QFileInfo(path).isFile() && containsImage(path)) {
+		if (QFileInfo(path).isFile() && m_image->matchesFile(path)) {
 			database->fillMissingGallery(m_image->md5(), m_image->parentSite()->url(), QString::number(m_image->id()), gallery);
 			return;
 		}
@@ -427,18 +394,8 @@ ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QS
 		return MetadataUpdate::Skipped;
 	}
 
-	QSettings *settings = m_profile->getSettings();
-	const bool omitExtension = settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
-		&& settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("no")
-		&& !getMetadataExiftool(settings).isEmpty();
-	const auto extensions = settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 	bool ok = true;
 	for (const QString &path : toUpdate) {
-		if (omitExtension && (extensions.isEmpty() || extensions.contains(QFileInfo(path).suffix())) && hasSharedSidecar(path, extensions)) {
-			log(QStringLiteral("Skipping metadata update for `%1` because another file uses the same sidecar").arg(path), Logger::Warning);
-			ok = false;
-			continue;
-		}
 		const QString sidecar = m_image->onlySidecarPath(path);
 		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
 			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
@@ -532,11 +489,13 @@ void ImageDownloader::loadedSave(Image::LoadTagsResult result)
 			if (m_addMd5) {
 				registerExistingFiles(m_profile, m_image->md5(), m_paths);
 			}
-			if (!detailsFailed && updateExistingMetadata(m_paths) == MetadataUpdate::Written) {
-				m_image->saveToMetadataDatabase();
-			}
+			const auto update = detailsFailed ? MetadataUpdate::Skipped : updateExistingMetadata(m_paths);
 			auto results = makeResult(m_paths, Image::SaveResult::AlreadyExistsDisk);
-			processExistingFiles(results);
+			bool metadataOk = update != MetadataUpdate::Failed;
+			processExistingFiles(results, metadataOk);
+			if (update == MetadataUpdate::Written) {
+				m_image->saveToMetadataDatabase(metadataOk);
+			}
 			emit saved(m_image, results);
 			return;
 		}
@@ -731,11 +690,16 @@ bool ImageDownloader::needsUgoiraConversion(const QString &path) const
 	return !target.exists() || (canReplaceUgoiraOutput(settings) && target.isFile() && !target.isSymLink());
 }
 
-void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results)
+void ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results, bool &metadataOk)
 {
 	for (auto &result : results) {
 		if (result.result == Image::SaveResult::AlreadyExistsDisk && needsUgoiraConversion(result.path)) {
 			result = retryUgoiraConversion(result.path);
+			// A recorded ZIP says nothing about metadata on the newly created animation.
+			if (result.result == Image::SaveResult::Saved && !m_image->updateMetadata(result.path, useTemporaryDirectory())) {
+				log(QStringLiteral("Could not write metadata to the converted animation `%1`").arg(result.path), Logger::Warning);
+				metadataOk = false;
+			}
 		}
 	}
 }
@@ -787,7 +751,7 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 		log(QStringLiteral("Could not copy ugoira ZIP `%1` for conversion").arg(path), Logger::Error);
 		return error;
 	}
-	const QString actualMd5 = fileMd5(zip);
+	const QString actualMd5 = getFileMd5(zip);
 	if (actualMd5.isEmpty() || (!md5.isEmpty() && actualMd5.compare(md5, Qt::CaseInsensitive) != 0)) {
 		log(QStringLiteral("Existing ZIP `%1` does not match the requested ugoira").arg(path), Logger::Warning);
 		return error;
@@ -895,7 +859,7 @@ QList<ImageSaveResult> ImageDownloader::afterTemporarySave(Image::SaveResult sav
 		return file.result == saveResult;
 	});
 	if (stage) {
-		processExistingFiles(results);
+		processExistingFiles(results, metadataOk);
 	}
 	if (m_chooseDestination && !savedNew) {
 		m_image->setSavePath(previousPath, size);
@@ -974,7 +938,7 @@ QList<ImageSaveResult> ImageDownloader::moveAndProcess(Image::SaveResult saveRes
 	}
 
 	if (suffix.isEmpty()) {
-		processExistingFiles(result);
+		processExistingFiles(result, metadataOk);
 	}
 
 	if (!moved) {
@@ -1092,6 +1056,14 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 
 			// Never remove a late arrival when overwrite is disabled, including a retained original.
 			const bool isSidecar = !isMain && name.endsWith(".xmp");
+			if (isSidecar && m_profile->getSettings()->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()) {
+				const auto extensions = m_profile->getSettings()->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+				if (hasSharedSidecar(mainDest, extensions)) {
+					log(QStringLiteral("Skipping shared sidecar for `%1`").arg(mainDest), Logger::Warning);
+					metadataOk = false;
+					continue;
+				}
+			}
 			const bool replace = (isMain ? replaceMain : isSidecar) && QFile::exists(dest);
 			if (replace && !QFile::remove(dest)) {
 				log(QStringLiteral("Could not overwrite existing file `%1`").arg(dest), Logger::Error);

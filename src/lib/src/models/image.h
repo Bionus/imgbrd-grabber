@@ -124,6 +124,7 @@ class Image : public QObject, public Downloadable
 		// Metadata
 		void restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination = {});
 		void clearMetadataMd5();
+		bool matchesFile(const QString &path) const;
 		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
 		bool needsMetadataDetails() const;
 		void saveToMetadataDatabase(bool metadataWritten = true);
@@ -132,7 +133,7 @@ class Image : public QObject, public Downloadable
 		QMap<QString, Token> metadataTokens() const;
 		MetadataDatabaseEntry metadataDatabaseEntry() const;
 		QList<MetadataDatabaseEntry> knownSources(Profile *profile) const;
-		QDateTime originalDate(Profile *profile) const;
+		QDateTime metadataDate(Profile *profile, bool preferCurrentPost) const;
 		QDateTime fileDate(Profile *profile) const;
 		static QString fileDateMode(QSettings *settings);
 

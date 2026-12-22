@@ -472,6 +472,34 @@ TEST_CASE("ImageDownloader")
 		REQUIRE(format.needTemporaryFile(img->tokens(profile)));
 	}
 
+	SECTION("Stored hashes require the post's complete identity")
+	{
+		profile->getSettings()->setValue("Save/MetadataDatabase", true);
+		const auto stored = createImage(profile, site)->metadataDatabaseEntry();
+		REQUIRE(profile->metadataDatabase()->save(stored));
+		const QString local = QDir::toNativeSeparators(dir.filePath("local.png"));
+		REQUIRE(QFile::copy("tests/resources/image_1x1.png", local));
+		profile->addMd5(stored.md5, local);
+
+		const QVariantMap composite { { "service", "other" }, { "user", "42" }, { "id", stored.id } };
+		auto other = ImageFactory::build(site, { { "id", stored.id } }, composite, {}, profile);
+		other->restoreMetadataMd5(Image::Size::Full);
+		REQUIRE(other->md5().isEmpty());
+
+		auto img = createImage(profile, site, true);
+		REQUIRE_FALSE(img->matchesFile(local)); // A matching filename alone is insufficient.
+		img->setSavePath(local);
+		REQUIRE(img->md5() != stored.md5); // Simulate a viewer opening a file changed by embedded metadata.
+		img->restoreMetadataMd5(Image::Size::Full);
+		REQUIRE(img->md5() == stored.md5);
+		REQUIRE(img->matchesFile(local));
+
+		auto fresh = createImage(profile, site, true);
+		fresh->setSavePath("tests/resources/image_1x1.png");
+		fresh->restoreMetadataMd5(Image::Size::Full);
+		REQUIRE(fresh->md5() == getFileMd5("tests/resources/image_1x1.png"));
+	}
+
 	SECTION("An existing file without a source MD5 can refresh its metadata")
 	{
 		QSettings *settings = profile->getSettings();
@@ -910,6 +938,38 @@ TEST_CASE("ImageDownloader")
 			QFile::remove(sidecar);
 		}
 
+		SECTION("New media does not overwrite a sibling's extensionless sidecar")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			const bool staged = GENERATE(false, true);
+			QTemporaryDir folder;
+			REQUIRE(folder.isValid());
+			if (staged) {
+				settings->setValue("tempPathOverride", folder.path());
+			}
+			settings->setValue("Save/MetadataExiftoolSidecar", "only");
+			settings->setValue("Save/MetadataExiftoolSidecarNoExtension", true);
+			settings->setValue("Save/MetadataExiftool/1/value", "%id%");
+			settings->setValue("Save/md5DuplicatesSameDir", "copy");
+			const QString source = QDir::toNativeSeparators(folder.filePath("source.jpg"));
+			const QString dest = QDir::toNativeSeparators(folder.filePath("photo.jpg"));
+			const QString sidecar = folder.filePath("photo.xmp");
+			createExisting(source);
+			REQUIRE(QFile::copy(source, folder.filePath("photo.png")));
+			REQUIRE(profile->getExiftool().start());
+			REQUIRE(profile->getExiftool().setMetadata(sidecar, {{ "XMP:Creator", "sibling" }}, false, true, Exiftool::SidecarFile::No));
+			const QString before = getFileMd5(sidecar);
+			REQUIRE_FALSE(before.isEmpty());
+
+			auto img = createImage(profile, site);
+			ImageDownloader downloader(profile, img, QStringList { dest }, 1, true, false);
+			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::Copied }}, true);
+			REQUIRE(getFileMd5(sidecar) == before);
+			REQUIRE(profile->metadataDatabase()->get(img->md5()).isEmpty());
+		}
+
 		SECTION("An ignored duplicate with a sidecar does not skip details for a missing destination sidecar")
 		{
 			settings->setValue("Save/MetadataUpdateExisting", false);
@@ -1129,10 +1189,21 @@ TEST_CASE("ImageDownloader")
 			createExisting(dest);
 			const QDateTime fileDate = QDateTime::currentDateTime().addDays(-30);
 			REQUIRE(setFileCreationDate(dest, fileDate));
+			#ifdef Q_OS_WIN
+				QFile media(dest);
+				REQUIRE(media.open(QIODevice::ReadWrite));
+				const QDateTime created = fileDate.addDays(-1);
+				REQUIRE(media.setFileTime(created, QFileDevice::FileBirthTime));
+				media.close();
+			#endif
 
 			ImageDownloader downloader(profile, img, "existing.png", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
 			REQUIRE(QFileInfo(dest).lastModified().toSecsSinceEpoch() == fileDate.toSecsSinceEpoch());
+
+			#ifdef Q_OS_WIN
+				REQUIRE(QFileInfo(dest).birthTime().toSecsSinceEpoch() == created.toSecsSinceEpoch());
+			#endif
 
 			// Make sure the metadata was actually written into the file, which resets its date
 			// The post has no date, so the date in the metadata is the date of the file (the download date)
@@ -1263,9 +1334,13 @@ TEST_CASE("ImageDownloader")
 				settings->setValue("Save/MetadataRefresh", true);
 				settings->setValue("Save/MetadataRefreshMaxAge", 7);
 
-				// Already fetched from this website: the file itself is recent, but the oldest known post date is not
+				// The search omits the current post date. Prefer its stored date over the older cross-post.
+				const bool recent = GENERATE(true, false);
 				auto img = createImage(profile, site);
 				MetadataDatabaseEntry stored = img->metadataDatabaseEntry();
+				if (recent) {
+					stored.date = QDateTime::currentDateTime().addDays(-2);
+				}
 				stored.rating = "marker";
 				REQUIRE(profile->metadataDatabase()->save(stored));
 				const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
@@ -1275,7 +1350,7 @@ TEST_CASE("ImageDownloader")
 				assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
 				const QList<MetadataDatabaseEntry> entries = profile->metadataDatabase()->get(img->md5());
 				REQUIRE(entries.count() == 2);
-				REQUIRE(entries[1].rating == QString("marker")); // Not refreshed
+				REQUIRE((entries[1].rating != QString("marker")) == recent);
 			}
 		}
 
@@ -1484,6 +1559,18 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	if (removeZip) {
 		profile->addMd5(md5, zip);
 	}
+	const bool checkSidecar = format == "gif" && !Exiftool::version().isEmpty();
+	if (checkSidecar) {
+		settings->setValue("Save/MetadataDatabase", true);
+		settings->setValue("Save/MetadataUpdateExisting", true);
+		settings->setValue("Save/MetadataExiftoolSidecar", "only");
+		settings->beginWriteArray("Save/MetadataExiftool");
+		settings->setArrayIndex(0);
+		settings->setValue("key", "XMP:Creator");
+		settings->setValue("value", "%id%");
+		settings->endArray();
+		REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
+	}
 	// Neither timestamp is on the default 40 ms grid. GIF must round the
 	// cumulative 185 ms to 190 ms, including the final frame.
 	QFile metadata(dir.filePath("timings.json"));
@@ -1498,6 +1585,9 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	REQUIRE(QFile::exists(zip) == !removeZip);
 	REQUIRE(profile->md5Exists(md5).contains(target));
 	REQUIRE_FALSE(profile->md5Exists(md5).contains(zip));
+	if (checkSidecar) {
+		REQUIRE(QFileInfo(target + ".xmp").size() > 0);
+	}
 
 	if (format == "webp") {
 		QFile webp(target);

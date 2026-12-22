@@ -12,14 +12,6 @@
 #include "tags/tag.h"
 
 
-// Keep the original spelling for file operations and compare names conservatively
-// on platforms where the default filesystem ignores case.
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-	static constexpr auto SidecarCaseSensitivity = Qt::CaseInsensitive;
-#else
-	static constexpr auto SidecarCaseSensitivity = Qt::CaseSensitive;
-#endif
-
 // An unregistered file can also use the same XMP name. Check the directory
 // just before updating an existing file or creating a missing sidecar.
 bool hasSharedSidecar(const QString &path, const QStringList &extensions)
@@ -62,7 +54,7 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 		return;
 	}
 
-	QString prefix = QDir(folder).absolutePath();
+	QString prefix = QDir::cleanPath(QDir(folder).absolutePath());
 	if (!prefix.endsWith('/')) {
 		prefix += '/';
 	}
@@ -80,7 +72,7 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 		const QFileInfo file(it.value());
 		const QString path = QDir::cleanPath(file.absoluteFilePath());
 		if (!path.startsWith(prefix, sensitivity) || file.suffix().compare("xmp", Qt::CaseInsensitive) == 0
-			|| (!extensions.isEmpty() && !extensions.contains(file.suffix()))) {
+			|| (!extensions.isEmpty() && !extensions.contains(file.suffix(), SidecarCaseSensitivity))) {
 			continue;
 		}
 

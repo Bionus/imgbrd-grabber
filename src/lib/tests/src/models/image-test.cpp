@@ -575,10 +575,10 @@ TEST_CASE("Image")
 			REQUIRE(img->token<QStringList>("merged_rating").count() == 2);
 			REQUIRE(img->token<QStringList>("merged_rating").first() == QString("questionable"));
 
-			// The current website is updated in place instead of being added twice
+			// The current post is included only once after saving it.
 			REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
 			img = ImageFactory::build(site, details, profile);
-			REQUIRE(img->token<QStringList>("websites") == QStringList({ "gelbooru.com", "danbooru.donmai.us" }));
+			REQUIRE(img->token<QStringList>("websiteids") == QStringList({ "gelbooru.com:5680029", "danbooru.donmai.us:7331" }));
 		}
 
 		SECTION("Known tag types are kept if the current tags have none")
@@ -652,7 +652,7 @@ TEST_CASE("Image")
 
 				const QDateTime expected = database ? olderDate : sourceDate;
 				REQUIRE(img->createdAt() == sourceDate);
-				REQUIRE(img->originalDate(profile) == expected);
+				REQUIRE(img->metadataDate(profile, false) == expected);
 				REQUIRE(img->token<QDateTime>("merged_date") == expected);
 			}
 

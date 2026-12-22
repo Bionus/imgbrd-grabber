@@ -942,10 +942,11 @@ QString fixCloudflareEmails(QString html)
 QString getFileMd5(const QString &path)
 {
 	QFile file(path);
-	if (!file.open(QFile::ReadOnly)) {
+	QCryptographicHash hash(QCryptographicHash::Md5);
+	if (!file.open(QFile::ReadOnly) || !hash.addData(&file)) {
 		return QString();
 	}
-	return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Md5).toHex();
+	return hash.result().toHex();
 }
 
 QString getFilenameToken(const QString &fileName, const QString &format, const QString &token, const QString &regex = ".+")

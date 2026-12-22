@@ -123,11 +123,12 @@ bool getWindowsProperty(const QString &filename, const QString &property, QStrin
 	return SUCCEEDED(hr);
 }
 
-bool setWindowsProperty(const QString &filename, const QString &property, const QString &value)
+WindowsPropertyResult setWindowsProperty(const QString &filename, const QString &property, const QString &value)
 {
 	const std::wstring wideFilename = filename.toStdWString();
 	const std::wstring wideCanonicalName = property.toStdWString();
 	const std::wstring wideValue = value.toStdWString();
+	bool commitFailed = false;
 
 	// Convert the Canonical name of the property to PROPERTYKEY
 	PROPERTYKEY key;
@@ -149,8 +150,9 @@ bool setWindowsProperty(const QString &filename, const QString &property, const 
 					if (SUCCEEDED(hr)) {
 						// Commit does the actual writing back to the file stream.
 						hr = pps->Commit();
-						if (FAILED(hr)) {
-							log(QString("Error %1 committing to the propertystore \"%2\" for `%2`").arg(hr).arg(property, filename), Logger::Error);
+						commitFailed = FAILED(hr);
+						if (commitFailed) {
+							log(QString("Error %1 committing to the propertystore \"%2\" for `%3`").arg(hr).arg(property, filename), Logger::Error);
 						}
 					} else {
 						log(QString("Error %1 setting value to the propertystore \"%2\" for `%3`").arg(hr).arg(property, filename), Logger::Error);
@@ -166,13 +168,17 @@ bool setWindowsProperty(const QString &filename, const QString &property, const 
 		log(QString("Invalid property specified: %1").arg(property), Logger::Error);
 	}
 
-	return SUCCEEDED(hr);
+	if (commitFailed) {
+		return WindowsPropertyResult::CommitFailed;
+	}
+	return SUCCEEDED(hr) ? WindowsPropertyResult::Written : WindowsPropertyResult::Skipped;
 }
 
-bool clearAllWindowsProperties(const QString &filename)
+WindowsPropertyResult clearAllWindowsProperties(const QString &filename)
 {
 	const std::wstring wideFilename = filename.toStdWString();
 	IPropertyStore* pps = NULL;
+	bool commitFailed = false;
 
 	HRESULT hr = GetPropertyStore(wideFilename.c_str(), GPS_READWRITE, &pps);
 	if (SUCCEEDED(hr)) {
@@ -202,7 +208,8 @@ bool clearAllWindowsProperties(const QString &filename)
 
 		// Commit does the actual writing back to the file stream.
 		hr = pps->Commit();
-		if (FAILED(hr)) {
+		commitFailed = FAILED(hr);
+		if (commitFailed) {
 			log(QString("Error %1 committing to the propertystore for `%2`").arg(hr).arg(filename), Logger::Error);
 		}
 
@@ -211,5 +218,8 @@ bool clearAllWindowsProperties(const QString &filename)
 		log(QString("Error %1 getting the propertystore for `%2`").arg(hr).arg(filename), Logger::Error);
 	}
 
-	return SUCCEEDED(hr);
+	if (commitFailed) {
+		return WindowsPropertyResult::CommitFailed;
+	}
+	return SUCCEEDED(hr) ? WindowsPropertyResult::Written : WindowsPropertyResult::Skipped;
 }
