@@ -1,5 +1,6 @@
 #include "models/sidecar-repair.h"
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QMap>
 #include <QSet>
@@ -18,8 +19,9 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 {
 	const QFileInfo file(path);
 	const QString base = file.completeBaseName();
-	// Avoid listing an entire directory for each repair when the extensions are known.
-	if (!extensions.isEmpty()) {
+	// When creating a missing XMP, only the configured extensions can share it.
+	// An existing XMP may belong to a sibling that was enabled in the past.
+	if (!extensions.isEmpty() && !QFileInfo::exists(Exiftool::sidecarPath(path, true))) {
 		for (const QString &ext : extensions) {
 			if (ext.compare("xmp", Qt::CaseInsensitive) != 0 && ext.compare(file.suffix(), SidecarCaseSensitivity) != 0
 				&& QFileInfo(file.dir().filePath(base + "." + ext)).isFile()) {
@@ -29,17 +31,16 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 		return false;
 	}
 
-	int matches = 0;
-	const QStringList names = file.dir().entryList(QDir::Files | QDir::Hidden, QDir::NoSort);
-	for (const QString &name : names) {
+	QDirIterator siblings(file.path(), QDir::Files | QDir::Hidden);
+	while (siblings.hasNext()) {
+		siblings.next();
+		const QString name = siblings.fileName();
 		if (name.lastIndexOf('.') != base.size() || !name.startsWith(base, SidecarCaseSensitivity)) {
 			continue;
 		}
 		const QString ext = name.mid(base.size() + 1);
-		if (ext.compare("xmp", Qt::CaseInsensitive) == 0) {
-			continue;
-		}
-		if (++matches > 1) {
+		if (name.compare(file.fileName(), SidecarCaseSensitivity) != 0
+			&& ext.compare("xmp", Qt::CaseInsensitive) != 0 && ext.compare("xmp_original", Qt::CaseInsensitive) != 0) {
 			return true;
 		}
 	}

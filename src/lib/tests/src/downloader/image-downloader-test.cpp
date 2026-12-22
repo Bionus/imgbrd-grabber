@@ -944,6 +944,11 @@ TEST_CASE("ImageDownloader")
 				SKIP("Exiftool is not installed");
 			}
 			const bool staged = GENERATE(false, true);
+			const bool siblingEnabled = GENERATE(true, false);
+			CAPTURE(staged, siblingEnabled);
+			if (!siblingEnabled) {
+				settings->setValue("Save/MetadataExiftoolExtensions", "jpg");
+			}
 			QTemporaryDir folder;
 			REQUIRE(folder.isValid());
 			if (staged) {
@@ -1555,6 +1560,11 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 		{ "file_url", "https://test.com/img/animation.zip" },
 		{ "md5", md5 },
 	};
+	// Exercise an unverified ZIP without adding another FFmpeg invocation.
+	const bool verified = format != "gif" || mode != Mode::KeepZip;
+	if (!verified) {
+		details.remove("md5");
+	}
 	auto img = ImageFactory::build(site, details, profile.data());
 	if (removeZip) {
 		profile->addMd5(md5, zip);
@@ -1569,7 +1579,9 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 		settings->setValue("key", "XMP:Creator");
 		settings->setValue("value", "%id%");
 		settings->endArray();
-		REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
+		if (verified) {
+			REQUIRE(profile->metadataDatabase()->save(img->metadataDatabaseEntry()));
+		}
 	}
 	// Neither timestamp is on the default 40 ms grid. GIF must round the
 	// cumulative 185 ms to 190 ms, including the final frame.
@@ -1584,9 +1596,9 @@ TEST_CASE("Retry ugoira conversion from disk", "[.ffmpeg]")
 	REQUIRE(QFile::exists(other));
 	REQUIRE(QFile::exists(zip) == !removeZip);
 	REQUIRE(profile->md5Exists(md5).contains(target));
-	REQUIRE_FALSE(profile->md5Exists(md5).contains(zip));
+	REQUIRE(profile->md5Exists(md5).contains(zip) == !removeZip);
 	if (checkSidecar) {
-		REQUIRE(QFileInfo(target + ".xmp").size() > 0);
+		REQUIRE((QFileInfo(target + ".xmp").size() > 0) == verified);
 	}
 
 	if (format == "webp") {

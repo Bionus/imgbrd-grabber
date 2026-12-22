@@ -95,11 +95,11 @@ When the sidecar files setting is "Only sidecar", the sidecar file holds all the
 
 For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
 
-If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. When two eligible files share that name, Grabber skips the metadata update for an existing file. For a new download, it saves the media and leaves the shared sidecar alone. This can also happen with a converted animation and its original ZIP when both extensions are enabled. Include the extension to give each file its own sidecar.
+If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. When two eligible files share that name, Grabber skips the metadata update for an existing file. For a new download, it saves the media and leaves the shared sidecar alone. If `photo.xmp` already exists, Grabber checks for other files with the same base name even if you have since removed their extensions from your settings. Include the extension to give each file its own sidecar.
 
 If you set a "Temporary directory" in the Save settings, the metadata is written to copies of the file and its sidecar file in that directory, which are then moved back. This avoids writing temporary files next to them, for example on network drives. The file itself is only copied if its metadata can be written into it, not when only writing to sidecar files.
 
-When Grabber successfully retries a ugoira conversion from a saved ZIP, it writes metadata to the new animation even if the ZIP already has a database entry. Updating metadata does not run commands or write log files again.
+When Grabber retries a ugoira conversion from a saved ZIP, it writes metadata to the new animation only if the ZIP matches a known MD5 for that post. An existing database entry for the ZIP does not prevent this write. Updating metadata does not run commands or write log files again.
 
 
 ## Metadata database
