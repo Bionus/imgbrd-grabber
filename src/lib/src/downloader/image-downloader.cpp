@@ -25,6 +25,7 @@
 #include "models/site.h"
 #include "models/source.h"
 #include "network/network-reply.h"
+#include "utils/file-utils.h"
 
 
 /**
@@ -741,20 +742,8 @@ static bool saveUgoiraOutput(const QString &converted, const QString &target, bo
 		return QFile::rename(converted, target);
 	}
 
-	// Keep the previous output intact until the entire replacement is on the
-	// destination filesystem, even when the conversion ran on another drive.
-	QFile source(converted);
 	QSaveFile output(target);
-	if (!source.open(QIODevice::ReadOnly) || source.size() == 0 || !output.open(QIODevice::WriteOnly)) {
-		return false;
-	}
-	while (!source.atEnd()) {
-		const QByteArray chunk = source.read(1024 * 1024);
-		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
-			return false;
-		}
-	}
-	return output.pos() == source.size() && output.commit();
+	return prepareFileReplacement(converted, output) && output.commit();
 }
 
 ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)

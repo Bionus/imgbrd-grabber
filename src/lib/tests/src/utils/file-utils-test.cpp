@@ -1,6 +1,8 @@
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include "catch.h"
 #include "raii-helpers.h"
@@ -35,6 +37,30 @@ TEST_CASE("File utils")
 			REQUIRE(copyRecursively(from, to));
 			REQUIRE(copyRecursively(from, to, true));
 		}
+	}
+
+	SECTION("A cancelled replacement preserves the existing file")
+	{
+		QTemporaryDir dir;
+		REQUIRE(dir.isValid());
+		const QString source = dir.filePath("edited");
+		const QString target = dir.filePath("original");
+		REQUIRE(writeFile(source, "updated"));
+		REQUIRE(writeFile(target, "previous"));
+
+		const bool cancel = GENERATE(true, false);
+		QSaveFile output(target);
+		REQUIRE(prepareFileReplacement(source, output));
+		QFile original(target);
+		REQUIRE(original.open(QFile::ReadOnly));
+		REQUIRE(original.readAll() == "previous");
+		original.close();
+		if (cancel) {
+			output.cancelWriting();
+		}
+		REQUIRE(output.commit() == !cancel);
+		REQUIRE(original.open(QFile::ReadOnly));
+		REQUIRE(original.readAll() == (cancel ? "previous" : "updated"));
 	}
 
 	SECTION("safeCopyFile")

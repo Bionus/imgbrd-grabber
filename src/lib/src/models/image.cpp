@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QSharedPointer>
@@ -39,6 +40,7 @@
 #include "tags/tag-database.h"
 #include "tags/tag-stylist.h"
 #include "tags/tag-type.h"
+#include "utils/file-utils.h"
 #include "utils/size-utils.h"
 #ifdef WIN_FILE_PROPS
 	#include "windows-file-property.h"
@@ -1112,21 +1114,6 @@ bool Image::writesMetadataIntoFile(const QString &ext) const
 }
 
 /**
- * Replace a file by another one. The source file is kept if it fails.
- */
-static bool replaceFile(const QString &source, const QString &destination)
-{
-	// Never remove the destination if there is nothing to replace it with
-	if (!QFile::exists(source)) {
-		return false;
-	}
-	if (QFile::exists(destination) && !QFile::remove(destination)) {
-		return false;
-	}
-	return QFile(source).rename(destination);
-}
-
-/**
  * Write the metadata of an existing file to copies in the temporary directory, then move them back.
  *
  * @param path The path of the existing file.
@@ -1159,13 +1146,14 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	};
 	const auto targetBefore = fileState(target);
 	const auto targetSidecarBefore = fileState(sidecar);
-	if (sidecarOnly && QFile::exists(sidecar)) {
+	const bool sidecarExisted = QFile::exists(sidecar);
+	if (sidecarOnly && sidecarExisted) {
 		return false;
 	}
 
 	// Only copy the file itself if its metadata can be written into it, as files can be large
 	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
-	if ((intoFile && !QFile::copy(path, workPath)) || (!sidecarOnly && QFile::exists(sidecar) && !QFile::copy(sidecar, workSidecar))) {
+	if ((intoFile && !QFile::copy(path, workPath)) || (sidecarExisted && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
@@ -1184,7 +1172,25 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 
 	const bool written = writeMetadata(workPath, ext, downloadDate, sidecarOnly);
 
-	// Don't overwrite the changes made by another program in the meantime, it will be tried again next time
+	// Keep each original in place until the complete replacement is on its
+	// filesystem. Stage both transfers before committing either one.
+	const bool changedMedia = intoFile && fileState(workPath) != fileBefore;
+	const bool changedSidecar = fileState(workSidecar) != sidecarBefore;
+	QSaveFile mediaOutput(target);
+	QSaveFile sidecarOutput(sidecar);
+	const auto failed = [&](const QString &source, const QString &destination) {
+		dir.setAutoRemove(false);
+		log(QStringLiteral("Could not update `%1`. The working copy is at `%2`").arg(destination, source), Logger::Error);
+		return false;
+	};
+	if (changedMedia && !prepareFileReplacement(workPath, mediaOutput)) {
+		return failed(workPath, target);
+	}
+	if (changedSidecar && sidecarExisted && (QFileInfo(sidecar).isSymbolicLink() || !prepareFileReplacement(workSidecar, sidecarOutput))) {
+		return failed(workSidecar, sidecar);
+	}
+
+	// Another program may have edited either file while the copies were in transit.
 	if (fileState(target) != targetBefore || fileState(sidecar) != targetSidecarBefore) {
 		log(QStringLiteral("Not updating the metadata of `%1`, as it was modified by another program").arg(path), Logger::Warning);
 		return false;
@@ -1195,25 +1201,19 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		return written && QFileInfo(workSidecar).size() > 0 && QFile::rename(workSidecar, sidecar);
 	}
 
-	// Only move back what was modified, keeping the temporary directory on error so that nothing is lost
-	bool moved = true;
-	const auto moveBack = [&](const QString &source, const QString &destination) {
-		if (!replaceFile(source, destination)) {
-			log(QStringLiteral("Could not move `%1` to `%2`").arg(source, destination), Logger::Error);
-			moved = false;
+	if (changedMedia) {
+		if (!mediaOutput.commit()) {
+			return failed(workPath, target);
 		}
-	};
-	if (intoFile && fileState(workPath) != fileBefore) {
-		moveBack(workPath, target);
-		mediaReplaced = moved;
+		mediaReplaced = true;
 	}
-	if (fileState(workSidecar) != sidecarBefore) {
-		moveBack(workSidecar, sidecar);
+	if (changedSidecar) {
+		const bool saved = sidecarExisted ? sidecarOutput.commit() : QFile::rename(workSidecar, sidecar);
+		if (!saved) {
+			return failed(workSidecar, sidecar);
+		}
 	}
-	if (!moved) {
-		dir.setAutoRemove(false);
-	}
-	return written && moved;
+	return written;
 }
 
 /**
