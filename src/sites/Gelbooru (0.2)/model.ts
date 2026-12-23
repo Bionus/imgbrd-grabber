@@ -3,6 +3,73 @@ const tagTypeMap: Record<string, string> = {
     "metadata": "meta",
 };
 
+// Realbooru: tag links in <div id="tagLink">, typed by their class
+const tagLinkClassMap: Record<string, string> = {
+    "tag-type-general": "general",
+    "general": "general",
+    "artist": "artist",
+    "copyright": "copyright",
+    "character": "character",
+    "model": "model",
+    "metadata": "meta",
+};
+
+function parseTagLinks(src: string): ITag[] {
+    const start = src.search(/<div[^>]*\sid=["']?tagLink["'\s>]/i);
+    if (start === -1) {
+        return [];
+    }
+
+    // Find the matching "</div>", taking nested divs into account
+    const divRx = /<(\/?)div\b[^>]*>/gi;
+    divRx.lastIndex = start;
+    let depth = 0;
+    let end = src.length;
+    let div: RegExpExecArray | null;
+    while ((div = divRx.exec(src)) !== null) {
+        depth += div[1] ? -1 : 1;
+        if (depth === 0) {
+            end = div.index;
+            break;
+        }
+    }
+    const block = src.substring(start, end);
+
+    const tags: ITag[] = [];
+    const uniques: Record<string, boolean> = {};
+    const rx = /<a\s[^>]*\bclass=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = rx.exec(block)) !== null) {
+        let type: string | undefined;
+        for (const cls of match[1].trim().split(/\s+/)) {
+            type = type || tagLinkClassMap[cls.toLowerCase()];
+        }
+        const name = match[2].replace(/<[^>]*>/g, "").trim();
+        if (!type || !name || name in uniques) {
+            continue;
+        }
+        tags.push({ name, type });
+        uniques[name] = true;
+    }
+    return tags;
+}
+
+const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+function parseRealbooruDate(src: string): string | undefined {
+    // Realbooru: "Posted at Jan, 01 2025 by", with an optional time
+    const match = src.match(/Posted at\s+([a-z]{3})[a-z]*\.?,?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2}))?/i);
+    if (match) {
+        const month = months.indexOf(match[1].toLowerCase()) + 1;
+        if (month > 0) {
+            const pad = (val: string | number | undefined): string => ("0" + (val ?? 0)).slice(-2);
+            return match[3] + "/" + pad(month) + "/" + pad(match[2]) + " " + pad(match[4]) + ":" + pad(match[5]);
+        }
+    }
+
+    return undefined;
+}
+
 function completeImage(img: IImage): IImage {
     img.author = (img as any).owner;
 
@@ -222,12 +289,19 @@ export const source: ISource = {
                     return baseUrl + "/index.php?page=post&s=view&id=" + id;
                 },
                 parse: (src: string): IParsedDetails => {
-                    return {
+                    const details = {
                         tags: Grabber.regexToTags('<li class="tag-type-(?<type>[^"]+)">(?:[^<]*(?:<span[^>]*>[^<]*)?<a[^>]*>[^<]*</a>(?:[^<]*</span>)?)*[^<]*<a[^>]*>(?<name>[^<]*)</a>[^<]*<span[^>]*>(?<count>\\d+)</span>[^<]*</li>', src),
                         imageUrl: Grabber.regexToConst("url", '<img[^>]+src="([^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
                         createdAt: src.match(/>Posted:\s*([^<]+)</i)?.[1],
                         source: src.match(/>Source:\s*<a href="([^"]+)"/i)?.[1],
                     };
+                    if (details.tags.length === 0) {
+                        details.tags = parseTagLinks(src);
+                    }
+                    if (!details.createdAt) {
+                        details.createdAt = parseRealbooruDate(src);
+                    }
+                    return details;
                 },
             },
             endpoints: {
