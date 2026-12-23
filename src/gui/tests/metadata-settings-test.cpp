@@ -11,11 +11,14 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScopedPointer>
+#include <QSemaphore>
 #include <QSettings>
+#include <QSharedPointer>
 #include <QSpinBox>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimer>
 #include "catch.h"
 #include "external/exiftool.h"
@@ -100,8 +103,10 @@ TEST_CASE("Repair missing sidecars from the main window")
 	QStringList messages;
 	bool chooseFolder = true;
 	bool cancelScan = false;
+	bool scanCanceled = false;
 	bool confirm = true;
 	bool sawFolder = false;
+	constexpr int dialogTimeout = 15000;
 	QElapsedTimer elapsed;
 	elapsed.start();
 	QTimer timer;
@@ -110,7 +115,10 @@ TEST_CASE("Repair missing sidecars from the main window")
 		if (!dialog) {
 			return;
 		}
-		if (elapsed.elapsed() > 15000) {
+		if (elapsed.elapsed() > dialogTimeout) {
+			dialog->reject();
+		} else if (cancelScan && qobject_cast<QProgressDialog*>(dialog)) {
+			scanCanceled = true;
 			dialog->reject();
 		} else if (auto *box = qobject_cast<QMessageBox*>(dialog)) {
 			messages.append(box->text());
@@ -126,13 +134,6 @@ TEST_CASE("Repair missing sidecars from the main window")
 			sawFolder = start && !start->isEnabled();
 			folder->setText(path);
 			if (chooseFolder && sawFolder && start->isEnabled()) {
-				if (cancelScan) {
-					QTimer::singleShot(0, &window, []() {
-						if (auto *scan = qobject_cast<QProgressDialog*>(QApplication::activeModalWidget())) {
-							scan->reject();
-						}
-					});
-				}
 				start->click();
 			} else {
 				dialog->reject();
@@ -192,9 +193,21 @@ TEST_CASE("Repair missing sidecars from the main window")
 
 		SECTION("Cancel scanning before any repairs are offered")
 		{
+			// Keep the one-file scan queued until the dialog has been canceled.
+			// Otherwise the worker can finish before the GUI handles the next event.
+			auto *pool = QThreadPool::globalInstance();
+			const int previousLimit = pool->maxThreadCount();
+			const auto gate = QSharedPointer<QSemaphore>::create();
+			const auto restorePool = qScopeGuard([&]() {
+				gate->release();
+				pool->setMaxThreadCount(previousLimit);
+			});
+			pool->setMaxThreadCount(1);
+			pool->start([gate]() { gate->tryAcquire(1, dialogTimeout); });
 			cancelScan = true;
 			window.repairMissingSidecars();
 			REQUIRE(sawFolder);
+			REQUIRE(scanCanceled);
 			REQUIRE(messages.isEmpty());
 			REQUIRE_FALSE(QFile::exists(sidecar));
 		}
