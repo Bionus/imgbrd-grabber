@@ -122,6 +122,17 @@ TEST_CASE("ImageDownloader")
 		REQUIRE(img->ugoiraFrameInformation().size() == 2);
 	}
 
+	SECTION("A directory at the destination cannot be hashed as an existing image")
+	{
+		const QString folder = QDir::toNativeSeparators(dir.filePath("folder.jpg"));
+		REQUIRE(QDir().mkpath(folder));
+		auto img = createImage(profile, site);
+		ImageDownloader downloader(profile, img, QStringList { folder }, 1, true, false);
+		assertDownload(profile, img, &downloader, {{ folder, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true, false, false, false);
+		REQUIRE_FALSE(profile->md5Exists(img->md5()).contains(folder));
+		REQUIRE(QDir().rmdir(folder));
+	}
+
 	SECTION("Existing ugoira ZIP")
 	{
 		auto *settings = profile->getSettings();
@@ -142,6 +153,15 @@ TEST_CASE("ImageDownloader")
 		profile->addMd5(img->md5(), zip);
 		QSignalSpy detailsSpy(img.data(), &Image::finishedLoadingTags);
 		ImageDownloader downloader(profile, img, QStringList { zip }, 1, true, false);
+
+		SECTION("An API without frame timings leaves the ZIP available for a retry")
+		{
+			settings->setValue("source_1", "xml");
+			site->loadConfig();
+			REQUIRE(site->apiEndpoint("ugoira_details") == nullptr);
+			assertDownload(profile, img, &downloader, {{ zip, Image::Size::Full, Image::SaveResult::Error }}, true, false, false, false);
+			REQUIRE_FALSE(QFile::exists(target));
+		}
 
 		SECTION("Retry an existing target only when both overwrite and delete are enabled")
 		{

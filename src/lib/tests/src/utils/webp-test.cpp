@@ -26,6 +26,40 @@ TEST_CASE("WebP frame delays")
 		REQUIRE(data == prefix + frame + QByteArray::fromHex("32000001") + frame + QByteArray::fromHex("78000002"));
 	}
 
+	SECTION("Reject an invalid header")
+	{
+		data[0] = 'X';
+		REQUIRE_FALSE(setWebpFrameDelays(webp, { 40, 40 }, 40));
+	}
+
+	SECTION("Reject short chunk headers and truncated frame data")
+	{
+		const int length = GENERATE(15, 44);
+		// The stream is truncated after the reader has obtained its size.
+		class TruncatedBuffer : public QBuffer
+		{
+			public:
+				qint64 size() const override { return 70; }
+		};
+		TruncatedBuffer truncated;
+		truncated.setData(data.left(length));
+		REQUIRE(truncated.open(QIODevice::ReadOnly));
+		REQUIRE_FALSE(setWebpFrameDelays(truncated, { 40, 40 }, 40));
+	}
+
+	SECTION("Reject a frame too short to hold a duration")
+	{
+		data[prefix.size() + 4] = 12;
+		REQUIRE_FALSE(setWebpFrameDelays(webp, { 40, 40 }, 40));
+	}
+
+	SECTION("Fail if a corrected delay cannot be written")
+	{
+		webp.close();
+		REQUIRE(webp.open(QIODevice::ReadOnly));
+		REQUIRE_FALSE(setWebpFrameDelays(webp, { 73, 112 }, 40));
+	}
+
 	SECTION("Reject incomplete or inconsistent output")
 	{
 		const auto delays = GENERATE(QList<int> { 40 }, QList<int> { 40, 40, 40 }, QList<int> { 40, -1 }, QList<int> { 40, 0x1000000 });
