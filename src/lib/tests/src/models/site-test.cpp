@@ -43,12 +43,16 @@ TEST_CASE("Site verification challenges")
 	const auto restore = qScopeGuard([testMode = isTestModeEnabled()] { setTestModeEnabled(testMode); });
 	setTestModeEnabled(false);
 	QByteArray response = "403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\n\r\n<html><script>window._cf_chl_opt = {};</script></html>";
+	const QByteArray postData = "tags=cat";
 	QList<QByteArray> requests;
 	QPointer<QTcpSocket> delayed;
 	QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
 		QTcpSocket *socket = server.nextPendingConnection();
 		QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
-			if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
+			// A POST body can arrive separately from its headers.
+			const auto pending = socket->peek(socket->bytesAvailable());
+			const auto headerEnd = pending.indexOf("\r\n\r\n");
+			if (headerEnd < 0 || (pending.startsWith("POST ") && pending.size() < headerEnd + 4 + postData.size())) {
 				return;
 			}
 			requests.append(socket->readAll());
@@ -90,6 +94,36 @@ TEST_CASE("Site verification challenges")
 		REQUIRE(done.wait());
 		REQUIRE(prompts.isEmpty());
 		REQUIRE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 403);
+	}
+	SECTION("Disabling detection during a request rejects the challenge without prompting")
+	{
+		QObject::connect(&server, &QTcpServer::newConnection, &site, [&site]() {
+			site.setSetting("challengeDetection", false, false);
+		});
+		auto *reply = site.get(url, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(done.wait());
+		REQUIRE(prompts.isEmpty());
+		REQUIRE(reply->error() == QNetworkReply::ContentAccessDenied);
+		REQUIRE(reply->readAll().isEmpty());
+		REQUIRE(requests.size() == 1);
+	}
+	SECTION("A verified POST retries once with the original body")
+	{
+		auto *reply = site.post(url, postData, Site::List);
+		QSignalSpy done(reply, &NetworkReply::finished);
+		REQUIRE(prompts.wait());
+		REQUIRE(done.isEmpty());
+		response = "200 OK\r\nContent-Type: text/xml\r\n\r\n<posts/>";
+		site.finishWebChallenge(true);
+		REQUIRE(done.wait());
+		REQUIRE(reply->readAll() == "<posts/>");
+		REQUIRE(prompts.size() == 1);
+		REQUIRE(requests.size() == 2);
+		for (const auto &request : requests) {
+			REQUIRE(request.startsWith("POST /posts.xml "));
+			REQUIRE(request.endsWith("\r\n\r\n" + postData));
+		}
 	}
 	SECTION("A fresh site cookie is used on the one retry")
 	{
@@ -190,6 +224,7 @@ TEST_CASE("Site verification challenges")
 		site.finishWebChallenge(true);
 		REQUIRE(secondDone.wait());
 		REQUIRE(second->error() == QNetworkReply::ContentAccessDenied);
+		REQUIRE(second->errorString() == "Website verification required.");
 		REQUIRE(second->readAll().isEmpty());
 		REQUIRE(firstDone.size() == 1);
 		REQUIRE(prompts.size() == 1);
