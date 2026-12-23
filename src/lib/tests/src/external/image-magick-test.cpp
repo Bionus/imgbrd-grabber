@@ -18,12 +18,12 @@
 		const QByteArray path = qgetenv("PATH");
 		const auto restore = qScopeGuard([&]() { qputenv("PATH", path); });
 		const auto install = [&](const QByteArray &command) {
-			QFile script(dir.filePath("magick"));
-			REQUIRE(script.open(QIODevice::WriteOnly));
-			const QByteArray body = "#!/bin/sh\n" + command + "\n";
-			REQUIRE(script.write(body) == body.size());
-			REQUIRE(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-		};
+		QFile script(dir.filePath("magick"));
+		REQUIRE(script.open(QIODevice::WriteOnly));
+		const QByteArray body = "#!/bin/sh\n" + command + "\n";
+		REQUIRE(script.write(body) == body.size());
+		REQUIRE(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+	};
 		REQUIRE(qputenv("PATH", dir.path().toUtf8() + ":" + path));
 
 		SECTION("Numbered frames do not make an older single output look new")

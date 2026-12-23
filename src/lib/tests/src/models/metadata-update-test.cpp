@@ -127,21 +127,21 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 			const auto restore = qScopeGuard([path]() { qputenv("PATH", path); });
 			// Respond to the same numbered -execute commands as a persistent Exiftool process.
 			const auto install = [&](const QByteArray &operation) {
-				QFile script(dir.filePath("exiftool"));
-				REQUIRE(script.open(QIODevice::WriteOnly));
-				const QByteArray content = "#!/bin/sh\nwhile IFS= read -r line; do\n"
-					"  case \"$line\" in\n"
-					"    -execute*)\n" + operation + "\n"
-					"      echo '1 image files updated'\n"
-					"      echo \"{ready${line#-execute}}\"\n"
-					"      ;;\n"
-					"    False) exit 0 ;;\n"
-					"    *) output=$line ;;\n"
-					"  esac\ndone\n";
-				REQUIRE(script.write(content) == content.size());
-				REQUIRE(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-				REQUIRE(qputenv("PATH", dir.path().toUtf8() + ":" + path));
-			};
+			QFile script(dir.filePath("exiftool"));
+			REQUIRE(script.open(QIODevice::WriteOnly));
+			const QByteArray content = "#!/bin/sh\nwhile IFS= read -r line; do\n"
+				"  case \"$line\" in\n"
+				"    -execute*)\n" + operation + "\n"
+				"      echo '1 image files updated'\n"
+				"      echo \"{ready${line#-execute}}\"\n"
+				"      ;;\n"
+				"    False) exit 0 ;;\n"
+				"    *) output=$line ;;\n"
+				"  esac\ndone\n";
+			REQUIRE(script.write(content) == content.size());
+			REQUIRE(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+			REQUIRE(qputenv("PATH", dir.path().toUtf8() + ":" + path));
+		};
 
 			SECTION("No sidecar was written")
 			{
