@@ -1,0 +1,282 @@
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QScopedPointer>
+#include <QSettings>
+#include <QSpinBox>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTimer>
+#include "catch.h"
+#include "external/exiftool.h"
+#include "logger.h"
+#include "main-window.h"
+#include "models/metadata-database/metadata-database.h"
+#include "models/profile.h"
+#include "settings/options-window.h"
+#include "source-helpers.h"
+
+
+TEST_CASE("Metadata settings follow their prerequisites and preserve the legacy date option")
+{
+	setupSource("Danbooru (2.0)");
+	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
+	const QScopedPointer<Profile> profile(makeProfile());
+	REQUIRE_FALSE(profile->getSites().isEmpty());
+	auto *settings = profile->getSettings();
+	settings->setValue("Save/keepDate", false);
+	settings->remove("Save/fileDate");
+	QWidget parent;
+	OptionsWindow options(profile.data(), &parent);
+	auto *database = options.findChild<QCheckBox*>("checkMetadataDatabase");
+	auto *update = options.findChild<QCheckBox*>("checkMetadataUpdateExisting");
+	auto *refresh = options.findChild<QCheckBox*>("checkMetadataRefresh");
+	auto *age = options.findChild<QSpinBox*>("spinMetadataRefreshMaxAge");
+	auto *date = options.findChild<QComboBox*>("comboFileDate");
+	auto *warning = options.findChild<QLabel*>("labelFileDateWarning");
+	REQUIRE(database);
+	REQUIRE(update);
+	REQUIRE(refresh);
+	REQUIRE(age);
+	REQUIRE(date);
+	REQUIRE(warning);
+	REQUIRE(date->currentIndex() == 2);
+	REQUIRE(warning->isHidden());
+	date->setCurrentIndex(1);
+	REQUIRE_FALSE(warning->isHidden());
+	REQUIRE_FALSE(update->isEnabled());
+	database->setChecked(true);
+	REQUIRE(warning->isHidden());
+	REQUIRE(update->isEnabled());
+	REQUIRE_FALSE(refresh->isEnabled());
+	update->setChecked(true);
+	REQUIRE(refresh->isEnabled());
+	REQUIRE_FALSE(age->isEnabled());
+	refresh->setChecked(true);
+	REQUIRE(age->isEnabled());
+	age->setValue(12);
+	database->setChecked(false);
+	REQUIRE_FALSE(age->isEnabled());
+	database->setChecked(true);
+	options.save();
+
+	REQUIRE(settings->value("Save/MetadataDatabase").toBool());
+	REQUIRE(settings->value("Save/MetadataUpdateExisting").toBool());
+	REQUIRE(settings->value("Save/MetadataRefresh").toBool());
+	REQUIRE(settings->value("Save/MetadataRefreshMaxAge").toInt() == 12);
+	REQUIRE(settings->value("Save/fileDate").toString() == "original");
+	REQUIRE(settings->value("Save/keepDate").toBool());
+}
+
+
+TEST_CASE("Repair missing sidecars from the main window")
+{
+	setupSource("Danbooru (2.0)");
+	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
+	const QScopedPointer<Profile> profile(makeProfile());
+	REQUIRE_FALSE(profile->getSites().isEmpty());
+	QTemporaryDir directory;
+	REQUIRE(directory.isValid());
+	auto *settings = profile->getSettings();
+	settings->setValue("start", "none");
+	settings->setValue("Save/path", directory.path());
+	settings->setValue("tempPathOverride", directory.path());
+	MainWindow window(profile.data());
+	window.init({}, {});
+
+	QStringList messages;
+	bool chooseFolder = true;
+	bool cancelScan = false;
+	bool confirm = true;
+	bool sawFolder = false;
+	QElapsedTimer elapsed;
+	elapsed.start();
+	QTimer timer;
+	QObject::connect(&timer, &QTimer::timeout, &window, [&]() {
+		auto *dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
+		}
+		if (elapsed.elapsed() > 15000) {
+			dialog->reject();
+		} else if (auto *box = qobject_cast<QMessageBox*>(dialog)) {
+			messages.append(box->text());
+			if (auto *button = box->button(confirm ? QMessageBox::Yes : QMessageBox::No)) {
+				button->click();
+			} else {
+				box->accept();
+			}
+		} else if (auto *folder = dialog->findChild<QLineEdit*>("lineFolder")) {
+			auto *start = dialog->findChild<QPushButton*>("buttonStart");
+			const QString path = folder->text();
+			folder->clear();
+			sawFolder = start && !start->isEnabled();
+			folder->setText(path);
+			if (chooseFolder && sawFolder && start->isEnabled()) {
+				if (cancelScan) {
+					QTimer::singleShot(0, &window, []() {
+						if (auto *scan = qobject_cast<QProgressDialog*>(QApplication::activeModalWidget())) {
+							scan->reject();
+						}
+					});
+				}
+				start->click();
+			} else {
+				dialog->reject();
+			}
+		}
+	});
+	timer.start(5);
+
+	SECTION("Explain which settings must be enabled")
+	{
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("Only sidecar"));
+		return;
+	}
+
+	settings->setValue("Save/MetadataDatabase", true);
+	settings->setValue("Save/MetadataExiftoolSidecar", "only");
+	settings->beginWriteArray("Save/MetadataExiftool");
+	settings->setArrayIndex(0);
+	settings->setValue("key", "XMP:Subject");
+	settings->setValue("value", "%merged_all:separator=;%");
+	settings->endArray();
+
+	SECTION("Cancel before scanning")
+	{
+		chooseFolder = false;
+		window.repairMissingSidecars();
+		REQUIRE(sawFolder);
+		REQUIRE(messages.isEmpty());
+		return;
+	}
+
+	SECTION("Require files and metadata")
+	{
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("Repair requires saved metadata"));
+		return;
+	}
+
+	MetadataDatabaseEntry entry;
+	entry.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+	entry.website = "danbooru.donmai.us";
+	entry.id = "123";
+	entry.allTags = QStringList { "firsttag" };
+	REQUIRE(profile->metadataDatabase()->save(entry));
+	const QString file = directory.filePath("first.png");
+	REQUIRE(QFile::copy("tests/resources/image_1x1.png", file));
+	profile->addMd5(entry.md5, QDir::toNativeSeparators(file));
+	const QString sidecar = Exiftool::sidecarPath(file, false);
+
+	SECTION("Report an unreadable MD5 path column")
+	{
+		QSqlQuery query(QSqlDatabase::database("MD5 database - tests/resources/md5s.sqlite"));
+		REQUIRE(query.exec("ALTER TABLE md5s RENAME COLUMN path TO unavailable"));
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("Could not read the MD5 list"));
+	}
+
+	SECTION("Cancel scanning before any repairs are offered")
+	{
+		cancelScan = true;
+		window.repairMissingSidecars();
+		REQUIRE(sawFolder);
+		REQUIRE(messages.isEmpty());
+		REQUIRE_FALSE(QFile::exists(sidecar));
+	}
+
+	SECTION("Explain inaccessible folders")
+	{
+		settings->setValue("Save/path", directory.filePath("missing"));
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("Could not access"));
+	}
+
+	SECTION("Leave existing sidecars alone")
+	{
+		REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("No missing sidecars"));
+	}
+
+	#ifdef Q_OS_UNIX
+		SECTION("Report a missing Exiftool before asking for confirmation")
+		{
+			const QByteArray path = qgetenv("PATH");
+			const auto restore = qScopeGuard([&]() { qputenv("PATH", path); });
+			REQUIRE(qputenv("PATH", directory.path().toUtf8()));
+			window.repairMissingSidecars();
+			REQUIRE(messages.join("\n").contains("Could not start Exiftool"));
+		}
+	#endif
+
+	SECTION("Only repair files after confirmation and report skipped entries")
+	{
+		if (Exiftool::version().isEmpty()) {
+			SKIP("Exiftool is not installed");
+		}
+		const QString other = directory.filePath("other.png");
+		REQUIRE(QFile::copy(file, other));
+		entry.website = "removed.example";
+		entry.md5 = "6533cf0248229ac131607dcef46a74dd";
+		REQUIRE(profile->metadataDatabase()->save(entry));
+		profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+		confirm = false;
+		window.repairMissingSidecars();
+		REQUIRE(messages.join("\n").contains("Create them"));
+		REQUIRE_FALSE(QFile::exists(sidecar));
+
+		confirm = true;
+		window.repairMissingSidecars();
+		REQUIRE(QFile::exists(sidecar));
+		REQUIRE_FALSE(QFile::exists(Exiftool::sidecarPath(other, false)));
+		REQUIRE(messages.last() == "Repaired: 1\nSkipped: 1\nFailed: 0");
+	}
+
+	SECTION("Cancel after one repair and leave the remaining files untouched")
+	{
+		if (Exiftool::version().isEmpty()) {
+			SKIP("Exiftool is not installed");
+		}
+		const QString other = directory.filePath("second.png");
+		REQUIRE(QFile::copy(file, other));
+		profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+		QObject::connect(&Logger::getInstance(), &Logger::newLog, &window, [&window](const QString &message) {
+			if (message.contains("Repaired missing sidecar file")) {
+				for (auto *progress : window.findChildren<QProgressDialog*>()) {
+					if (progress->labelText().contains("Creating missing XMP files")) {
+						progress->cancel();
+					}
+				}
+			}
+		});
+		window.repairMissingSidecars();
+		REQUIRE(QFile::exists(sidecar) != QFile::exists(Exiftool::sidecarPath(other, false)));
+		REQUIRE_FALSE(messages.isEmpty());
+		REQUIRE(messages.last().startsWith("Repair canceled.\nRepaired: 1"));
+	}
+
+	SECTION("Report failures when the staging location stops being a directory")
+	{
+		if (Exiftool::version().isEmpty()) {
+			SKIP("Exiftool is not installed");
+		}
+		settings->setValue("tempPathOverride", file);
+		window.repairMissingSidecars();
+		REQUIRE_FALSE(QFile::exists(sidecar));
+		REQUIRE_FALSE(messages.isEmpty());
+		REQUIRE(messages.last() == "Repaired: 0\nSkipped: 0\nFailed: 1");
+	}
+}
