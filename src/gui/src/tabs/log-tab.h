@@ -10,13 +10,18 @@ namespace Ui
 }
 
 
+class QSettings;
+
 class LogTab : public QWidget
 {
 	Q_OBJECT
 
 	public:
-		explicit LogTab(QWidget *parent = nullptr);
+		explicit LogTab(const QSettings *settings, QWidget *parent = nullptr);
 		~LogTab() override;
+
+		static int shownEntries(const QSettings *settings);
+		void applySettings(const QSettings *settings);
 
 	public slots:
 		void write(const QString &msg);
