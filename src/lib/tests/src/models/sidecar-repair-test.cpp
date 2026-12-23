@@ -57,6 +57,8 @@ TEST_CASE("Repair missing sidecars")
 	REQUIRE(missing.first().md5 == md5);
 
 	QSettings *settings = profile->getSettings();
+	settings->setValue("Save/MetadataDatabase", false);
+	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
 	settings->setValue("Save/MetadataDatabase", true);
 	settings->setValue("Save/MetadataExiftoolSidecar", "only");
 	settings->setValue("Save/MetadataExiftoolSidecarNoExtension", omitExtension);
@@ -84,6 +86,8 @@ TEST_CASE("Repair missing sidecars")
 	entry.id = "123";
 	entry.gallery = { "456", "Album", QDateTime::fromString("2025-01-01T00:15:00+09:00", Qt::ISODate), 3, 12 };
 	entry.allTags = QStringList { "firsttag" };
+	entry.tags["artist"] = entry.allTags;
+	entry.date = QDateTime::currentDateTimeUtc();
 	REQUIRE(profile->metadataDatabase()->save(entry));
 	entry.website = "other.example";
 	entry.gallery.name = "Unrelated";
@@ -112,6 +116,50 @@ TEST_CASE("Repair missing sidecars")
 	QFile media(path);
 	REQUIRE(media.open(QFile::ReadOnly));
 	REQUIRE(media.readAll() == original.data());
+}
+
+TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
+{
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	const QString path = dir.filePath("example.file.png");
+	const QString md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+	REQUIRE(QFile(path).open(QFile::WriteOnly));
+
+	SECTION("Unfiltered sibling checks ignore XMP backups and unrelated names")
+	{
+		REQUIRE(QFile(dir.filePath("unrelated.jpg")).open(QFile::WriteOnly));
+		REQUIRE(QFile(dir.filePath("example.file.xmp_original")).open(QFile::WriteOnly));
+		REQUIRE_FALSE(hasSharedSidecar(path, {}));
+		REQUIRE(QFile(dir.filePath("example.file.tiff")).open(QFile::WriteOnly));
+		REQUIRE(hasSharedSidecar(path, {}));
+	}
+
+	SECTION("A canceled scan publishes no partial list")
+	{
+		QPromise<QList<MissingSidecar>> promise;
+		promise.start();
+		auto future = promise.future();
+		future.cancel();
+		findMissingSidecars(promise, { { md5, path } }, dir.path(), {}, true);
+		promise.finish();
+		REQUIRE(future.resultCount() == 0);
+	}
+
+	SECTION("Stale paths sharing a sidecar do not hide a surviving file")
+	{
+		QMultiHash<QString, QString> files;
+		files.insert(md5, path);
+		files.insert(md5, dir.filePath("example.file.gif"));
+		files.insert(md5, dir.filePath("example.file.jpg"));
+		QPromise<QList<MissingSidecar>> promise;
+		promise.start();
+		findMissingSidecars(promise, files, dir.path(), {}, true);
+		promise.finish();
+		const auto result = promise.future().result();
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.first().path == path);
+	}
 }
 
 TEST_CASE("A shared XMP name is ambiguous only while both media files exist")

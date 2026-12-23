@@ -107,29 +107,52 @@ TEST_CASE("The metadata database requests tags supplied only by the details endp
 	stored.allTags = QStringList { "previous" };
 	REQUIRE(profile->metadataDatabase()->save(stored));
 
-	// Save As can still copy local media after a failed details request.
-	CustomNetworkAccessManager::NextFiles.enqueue("404");
-	QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
-	img->loadDetails();
-	REQUIRE(spy.wait());
-	REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::NetworkError);
-	img->saveToMetadataDatabase();
-	const auto previous = profile->metadataDatabase()->get(img->md5());
-	REQUIRE(previous.size() == 1);
-	REQUIRE(previous.first().allTags == QStringList("previous"));
-	REQUIRE(img->token<QStringList>("merged_all") == QStringList("previous"));
+	SECTION("Failed details can only skip a file that still exists")
+	{
+		const bool removed = GENERATE(false, true);
+		CustomNetworkAccessManager::NextFiles.enqueue("404");
+		ImageDownloader downloader(profile.data(), img, QStringList { dest }, 1, false, false, nullptr, false);
+		QSignalSpy completed(&downloader, &ImageDownloader::saved);
+		downloader.save();
+		if (removed) {
+			REQUIRE(QFile::remove(dest));
+		}
+		REQUIRE(completed.wait());
+		const auto result = completed.first().at(1).value<QList<ImageSaveResult>>();
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.first().result == (removed ? Image::SaveResult::DetailsLoadError : Image::SaveResult::AlreadyExistsDisk));
+		REQUIRE(QFile::exists(dest) == !removed);
+		const auto entries = profile->metadataDatabase()->get(img->md5());
+		REQUIRE(entries.size() == 1);
+		REQUIRE(entries.first().allTags == QStringList("previous"));
+	}
 
-	QFile details(dir.filePath("details.json"));
-	REQUIRE(details.open(QFile::WriteOnly));
-	REQUIRE(details.write(R"({"post":{"id":7331,"md5":"1bc29b36f623ba82aaf6724fd3b16718","ext":".jpg"},"tags":[{"tag":{"tag":"current","num":1,"type":2}}]})") > 0);
-	details.close();
-	CustomNetworkAccessManager::NextFiles.enqueue(details.fileName());
+	SECTION("A successful refresh replaces the previous tags")
+	{
+		// Save As can still copy local media after a failed details request.
+		CustomNetworkAccessManager::NextFiles.enqueue("404");
+		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+		img->loadDetails();
+		REQUIRE(spy.wait());
+		REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::NetworkError);
+		img->saveToMetadataDatabase();
+		const auto previous = profile->metadataDatabase()->get(img->md5());
+		REQUIRE(previous.size() == 1);
+		REQUIRE(previous.first().allTags == QStringList("previous"));
+		REQUIRE(img->token<QStringList>("merged_all") == QStringList("previous"));
 
-	ImageDownloader downloader(profile.data(), img, QStringList { dest }, 1, false, false, nullptr, false);
-	assertDownload(profile.data(), img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
-	const auto entries = profile->metadataDatabase()->get(img->md5());
-	REQUIRE(entries.count() == 1);
-	REQUIRE(entries.first().allTags == QStringList("current"));
+		QFile details(dir.filePath("details.json"));
+		REQUIRE(details.open(QFile::WriteOnly));
+		REQUIRE(details.write(R"({"post":{"id":7331,"md5":"1bc29b36f623ba82aaf6724fd3b16718","ext":".jpg"},"tags":[{"tag":{"tag":"current","num":1,"type":2}}]})") > 0);
+		details.close();
+		CustomNetworkAccessManager::NextFiles.enqueue(details.fileName());
+
+		ImageDownloader downloader(profile.data(), img, QStringList { dest }, 1, false, false, nullptr, false);
+		assertDownload(profile.data(), img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
+		const auto entries = profile->metadataDatabase()->get(img->md5());
+		REQUIRE(entries.count() == 1);
+		REQUIRE(entries.first().allTags == QStringList("current"));
+	}
 }
 
 TEST_CASE("ImageDownloader")

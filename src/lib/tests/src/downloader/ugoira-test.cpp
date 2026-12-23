@@ -13,6 +13,7 @@
 #include "catch.h"
 #include "downloader/image-downloader.h"
 #include "external/ffmpeg.h"
+#include "functions.h"
 #include "logger.h"
 #include "models/image.h"
 #include "models/image-factory.h"
@@ -166,7 +167,7 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 		REQUIRE(createZip(zip, {{ "tests/resources/image_1x1.png", "one.png" }}));
 		const QVariantList frames { QVariantMap { { "delay", 55 } } };
 		const QVariantMap timing { { "frames", frames } };
-		auto image = ImageFactory::build(site, { { "id", "7331" }, { "file_url", "https://example.org/animation.zip" } },
+		auto image = ImageFactory::build(site, { { "id", "7331" }, { "file_url", "https://example.org/animation.zip" }, { "md5", getFileMd5(zip) } },
 			{}, { { "ugoira_metadata", timing } }, profile.data());
 		REQUIRE(image->ugoiraFrameInformation().size() == 1);
 		auto *settings = profile->getSettings();
@@ -174,8 +175,22 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 		settings->setValue("Save/ConvertUgoiraFormat", "gif");
 		settings->setValue("Save/ConvertUgoiraOverwrite", true);
 		settings->setValue("Save/ConvertUgoiraDeleteOriginal", true);
-		const QString mode = GENERATE(QString("new"), QString("replace"), QString("empty"), QString("blocked"), QString("failed"), QString("short write"));
+		const QString mode = GENERATE(QString("new"), QString("replace"), QString("empty"), QString("blocked"), QString("failed"), QString("short write"), QString("shared sidecar"));
 		CAPTURE(mode);
+		if (mode == "shared sidecar") {
+			// A successful retry must keep its animation even when writing metadata would affect a sibling.
+			settings->setValue("source_1", "json");
+			site->loadConfig();
+			settings->setValue("Save/MetadataDatabase", true);
+			settings->setValue("Save/MetadataExiftoolSidecar", "only");
+			settings->setValue("Save/MetadataExiftoolSidecarNoExtension", true);
+			settings->beginWriteArray("Save/MetadataExiftool");
+			settings->setArrayIndex(0);
+			settings->setValue("key", "XMP:Subject");
+			settings->setValue("value", "javascript:'animation'");
+			settings->endArray();
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dir.filePath("animation.png")));
+		}
 		if (mode != "new") {
 			REQUIRE(QFile::copy("tests/resources/image_1x1.png", target));
 		}
@@ -210,7 +225,10 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 		REQUIRE(saved.size() == 1);
 		const auto results = saved.first().at(1).value<QList<ImageSaveResult>>();
 		REQUIRE(results.size() == 1);
-		const bool success = mode == "new" || mode == "replace";
+		const bool success = mode == "new" || mode == "replace" || mode == "shared sidecar";
+		if (mode == "shared sidecar") {
+			REQUIRE_FALSE(QFile::exists(dir.filePath("animation.xmp")));
+		}
 		REQUIRE(results.first().result == (success ? Image::SaveResult::Saved : Image::SaveResult::Error));
 		REQUIRE(QFile::exists(zip) == !success);
 		QFile file(target);

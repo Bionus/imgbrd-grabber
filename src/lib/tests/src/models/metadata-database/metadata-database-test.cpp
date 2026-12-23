@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include "models/metadata-database/metadata-database.h"
 #include "catch.h"
 #include "raii-helpers.h"
@@ -22,6 +23,80 @@ static MetadataDatabaseEntry makeEntry(const QString &md5, const QString &websit
 	}
 	entry.allTags = artists + generals;
 	return entry;
+}
+
+
+TEST_CASE("Metadata database handles unavailable storage")
+{
+	QTemporaryDir directory;
+	REQUIRE(directory.isValid());
+	const QString path = directory.filePath("metadata.sqlite");
+	const auto entry = makeEntry("6533cf0248229ac131607dcef46a74dd", "example.org", "42", {}, {});
+	GalleryMetadata gallery;
+	gallery.id = "10";
+	gallery.position = 2;
+
+	SECTION("A missing parent directory prevents reading and deleting")
+	{
+		MetadataDatabase database(directory.filePath("missing/database.sqlite"));
+		REQUIRE(database.count() == -1);
+		REQUIRE_FALSE(database.isLoaded());
+		REQUIRE_FALSE(database.remove(entry.md5));
+		REQUIRE(database.md5ForPost(entry.website, entry.id, gallery).isEmpty());
+		REQUIRE_FALSE(database.fillMissingGallery(entry.md5, entry.website, entry.id, gallery));
+	}
+
+	SECTION("An invalid database is left untouched")
+	{
+		QFile file(path);
+		REQUIRE(file.open(QIODevice::WriteOnly));
+		const QByteArray bytes(200, 'x');
+		REQUIRE(file.write(bytes) == bytes.size());
+		file.close();
+
+		MetadataDatabase database(path);
+		REQUIRE_FALSE(database.load());
+		REQUIRE_FALSE(database.isLoaded());
+		REQUIRE(file.open(QIODevice::ReadOnly));
+		REQUIRE(file.readAll() == bytes);
+	}
+
+	SECTION("An incompatible schema cannot be migrated or indexed")
+	{
+		const auto schema = GENERATE("CREATE VIEW metadata AS SELECT 1 AS id", "CREATE TABLE metadata (id INTEGER)");
+		const QString connection = "legacy metadata";
+		{
+			auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+			db.setDatabaseName(path);
+			REQUIRE(db.open());
+			REQUIRE(QSqlQuery(db).exec(schema));
+		}
+		QSqlDatabase::removeDatabase(connection);
+
+		MetadataDatabase database(path);
+		REQUIRE_FALSE(database.load());
+		REQUIRE_FALSE(database.isLoaded());
+	}
+
+	SECTION("Queries fail safely if the schema disappears after opening")
+	{
+		MetadataDatabase database(path);
+		REQUIRE(database.save(entry));
+		REQUIRE(database.isLoaded());
+		auto other = entry;
+		other.id = "43";
+		REQUIRE(entry != other);
+		QSqlQuery query(QSqlDatabase::database("Metadata database - " + path));
+		REQUIRE(query.exec("DROP TABLE metadata"));
+
+		REQUIRE_FALSE(database.save(other));
+		REQUIRE(database.get(entry.md5).isEmpty());
+		REQUIRE_FALSE(database.exists(entry.website, entry.id));
+		REQUIRE(database.md5ForPost(entry.website, entry.id, gallery).isEmpty());
+		REQUIRE_FALSE(database.fillMissingGallery(entry.md5, entry.website, entry.id, gallery));
+		REQUIRE_FALSE(database.remove(entry.md5));
+		REQUIRE(database.count() == -1);
+	}
 }
 
 
