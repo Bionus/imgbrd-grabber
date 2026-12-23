@@ -40,6 +40,14 @@ describe("Gelbooru (0.2)", () => {
                 expect(parse("<li>Posted: 2025-01-01 12:34:56<br/>by user</li>").createdAt).toEqual("2025-01-01 12:34:56");
             });
 
+            it("keeps the standard tags and timestamp when both layouts are present", () => {
+                const details = parse('<div id="tagLink"><a class="artist">fallback</a>Posted at Dec, 9 2024 by user</div>'
+                    + '<li class="tag-type-artist"><a href="#">?</a> <a href="#">original</a> <span class="tag-count">12</span></li>'
+                    + '<li>Posted: 2025-01-01 12:34:56<br/>by user</li>');
+                expect(details.tags).toEqual([{ name: "original", type: "artist", count: 12 }]);
+                expect(details.createdAt).toBe("2025-01-01 12:34:56");
+            });
+
             it("parses the Realbooru date format", () => {
                 expect(parse('<div id="tagLink"><span>Posted at Jan, 01 2025 by <a href="#">user</a></span></div>').createdAt).toEqual("2025/01/01 00:00");
                 expect(parse("<span>Posted at Dec, 9 2024 by user</span>").createdAt).toEqual("2024/12/09 00:00");
