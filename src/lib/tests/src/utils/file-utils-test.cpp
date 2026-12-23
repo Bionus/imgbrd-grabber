@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QString>
 #include <QTemporaryFile>
+#include <system_error>
 #include "catch.h"
 #include "logger.h"
 #include "raii-helpers.h"
@@ -243,6 +244,10 @@ TEST_CASE("Directory creation")
 		const QString file = temporaryDir.filePath("blocker");
 		REQUIRE(writeFile(file, "keep"));
 		requireFailure(file + suffix);
+		if (suffix.isEmpty()) {
+			const auto error = std::make_error_code(std::errc::not_a_directory);
+			REQUIRE(logs.first().first().toString().contains(QStringLiteral("generic error %1").arg(error.value())));
+		}
 		QFile contents(file);
 		REQUIRE(contents.open(QIODevice::ReadOnly));
 		REQUIRE(contents.readAll() == "keep");
@@ -260,6 +265,20 @@ TEST_CASE("Directory creation")
 		REQUIRE(QDir().mkpath(temporaryDir.filePath("existing")));
 		REQUIRE(ensureDirectoryExists("directorytest:existing"));
 		REQUIRE(logs.isEmpty());
+	}
+
+	SECTION("Qt resources allow existing directories but reject new ones")
+	{
+		const QString previous = QDir::currentPath();
+		const auto restore = qScopeGuard([previous]() { QDir::setCurrent(previous); });
+		REQUIRE(QDir::setCurrent(temporaryDir.path()));
+		REQUIRE(ensureDirectoryExists(":/"));
+		REQUIRE(logs.isEmpty());
+		const QString path = ":/grabber-directory-test/missing";
+		requireFailure(path);
+		REQUIRE(logs.first().first().toString().contains("Qt file engine"));
+		REQUIRE_FALSE(QFileInfo::exists(path));
+		REQUIRE(QDir(temporaryDir.path()).isEmpty());
 	}
 
 	#ifdef Q_OS_UNIX
@@ -354,6 +373,8 @@ TEST_CASE("Directory creation")
 			REQUIRE(path.size() > 260);
 			REQUIRE(ensureDirectoryExists(path));
 			REQUIRE(QFileInfo(path).isDir());
+			REQUIRE(ensureDirectoryExists(path + "/trailing./child"));
+			REQUIRE(QFileInfo(path + "/trailing/child").isDir());
 			REQUIRE(logs.isEmpty());
 		}
 	#endif
@@ -405,12 +426,16 @@ TEST_CASE("Directory creation")
 			REQUIRE(logs.isEmpty());
 			REQUIRE(ensureDirectoryExists(actual));
 		} else {
+			// A literal device name created with the extended prefix can be invisible to QFileInfo.
+			const QDir parent(temporaryDir.filePath("helper"));
+			REQUIRE(parent.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
 			REQUIRE(logs.count() == 1);
 			const QString message = logs.first().first().toString();
 			INFO(message.toStdString());
 			REQUIRE(message.contains(actual));
 			REQUIRE(message.contains("[Error]"));
 			REQUIRE(message.contains('('));
+			REQUIRE(message.contains(" error "));
 		}
 	}
 #endif
