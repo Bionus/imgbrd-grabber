@@ -1,8 +1,12 @@
+#include <QDesktopServices>
 #include <QNetworkRequest>
+#include <QOAuth2AuthorizationCodeFlow>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryFile>
 #include <QTest>
+#include <QTextBrowser>
 #include <QUrlQuery>
 #include "auth/oauth2-auth.h"
 #include "custom-network-access-manager.h"
@@ -67,6 +71,64 @@ TEST_CASE("OAuth2Login")
 		OAuth2Login login(&auth, site, &accessManager, site->settings());
 
 		REQUIRE(!login.isTestable());
+	}
+
+	SECTION("Refresh login fails immediately without a token")
+	{
+		OAuth2Auth auth("oauth2", "refresh_token", "/token", "", "", "");
+		OAuth2Login login(&auth, site, &accessManager, site->settings());
+		QSignalSpy result(&login, &Login::loggedIn);
+		login.login();
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.first().first().value<Login::Result>() == Login::Failure);
+	}
+
+	SECTION("Removing the site cancels its scheduled refresh")
+	{
+		auto *settings = site->settings();
+		settings->setValue("auth/accessToken", "current");
+		settings->setValue("auth/refreshToken", "refresh");
+		settings->setValue("auth/accessTokenExpiration", QDateTime::currentDateTimeUtc().addMSecs(400));
+		OAuth2Auth auth("oauth2", "refresh_token", "/token", "", "", "");
+		OAuth2Login login(&auth, site, &accessManager, settings);
+		QSignalSpy result(&login, &Login::loggedIn);
+		login.login();
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.first().first().value<Login::Result>() == Login::Success);
+		profile->removeSite(site);
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/oauth2/ok.json");
+		QTest::qWait(500);
+		const bool unused = !CustomNetworkAccessManager::NextFiles.isEmpty();
+		CustomNetworkAccessManager::NextFiles.clear();
+		REQUIRE(unused);
+	}
+
+	SECTION("Browser PKCE requests a challenge and saves the granted token")
+	{
+		auto *settings = site->settings();
+		settings->setValue("auth/consumerKey", "test-client");
+		OAuth2Auth auth("oauth2", "pkce", "/token", "https://example.invalid/authorize", "", "");
+		OAuth2Login login(&auth, site, &accessManager, settings);
+		// Intercept the outgoing URL and simulate Qt's grant without a browser or a token server.
+		QTextBrowser browser;
+		QSignalSpy urls(&browser, &QTextBrowser::anchorClicked);
+		QDesktopServices::setUrlHandler("https", &browser, "anchorClicked");
+		const auto restore = qScopeGuard([]() { QDesktopServices::unsetUrlHandler("https"); });
+		QSignalSpy result(&login, &Login::loggedIn);
+		login.login();
+		REQUIRE(urls.size() == 1);
+		const QUrlQuery query(urls.first().first().toUrl());
+		REQUIRE(query.queryItemValue("code_challenge_method") == "S256");
+		REQUIRE(query.queryItemValue("code_challenge").size() == 43);
+		REQUIRE_FALSE(query.hasQueryItem("code_verifier"));
+
+		auto *flow = login.findChild<QOAuth2AuthorizationCodeFlow*>();
+		REQUIRE(flow != nullptr);
+		flow->setToken("granted");
+		emit flow->statusChanged(QAbstractOAuth::Status::Granted);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.first().first().value<Login::Result>() == Login::Success);
+		REQUIRE(settings->value("auth/accessToken").toString() == "granted");
 	}
 
 	SECTION("LoginSuccess")
