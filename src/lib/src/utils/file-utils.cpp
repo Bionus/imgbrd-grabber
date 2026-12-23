@@ -7,6 +7,10 @@
 #include <QStringList>
 #include <filesystem>
 #include <system_error>
+#ifdef Q_OS_WIN
+	#include <qt_windows.h>
+	#include <string>
+#endif
 
 
 bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite)
@@ -129,20 +133,72 @@ bool writeFile(const QString &filePath, const QByteArray &data)
 }
 
 #ifdef Q_OS_WIN
-	// Adapted from Qt's QFSFileEnginePrivate::longFileName, using public APIs for the absolute path.
-	// https://github.com/qt/qtbase/blob/v6.10.0/src/corelib/io/qfsfileengine_win.cpp#L48
-	static QString longFileName(const QString &path)
+	// Match Qt's QFSFileEnginePrivate::longFileName. The extended path prefix
+	// disables Windows normalization, so resolve the name before adding it.
+	static std::filesystem::path longFileName(const QString &path, std::error_code &error)
 	{
-		QString absPath = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
-		if (absPath.startsWith("\\\\?\\") || absPath.startsWith("\\\\.\\")) {
-			return absPath;
+		const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+		if (native.rfind(L"\\\\?\\", 0) == 0 || native.rfind(L"\\\\.\\", 0) == 0) {
+			return native;
 		}
-		QString prefix = "\\\\?\\";
-		if (absPath.startsWith("\\\\")) {
-			prefix.append("UNC\\");
-			absPath.remove(0, 2);
+
+		std::wstring resolved(qMax<size_t>(MAX_PATH, native.size() + 1), L'\0');
+		DWORD length = GetFullPathNameW(native.c_str(), static_cast<DWORD>(resolved.size()), resolved.data(), nullptr);
+		if (length >= resolved.size()) {
+			resolved.resize(length);
+			length = GetFullPathNameW(native.c_str(), length, resolved.data(), nullptr);
 		}
-		return prefix + absPath;
+		if (length == 0) {
+			const DWORD code = GetLastError();
+			error.assign(static_cast<int>(code), std::system_category());
+			return {};
+		}
+		if (length >= resolved.size() || resolved.rfind(L"\\\\.\\", 0) == 0) {
+			error.assign(ERROR_INVALID_NAME, std::system_category());
+			return {};
+		}
+		resolved.resize(length);
+		// Qt preserves a trailing space that GetFullPathNameW strips.
+		if (path.endsWith(' ')) {
+			resolved += L' ';
+		}
+		if (resolved.rfind(L"\\\\", 0) == 0) {
+			return L"\\\\?\\UNC\\" + resolved.substr(2);
+		}
+		return L"\\\\?\\" + resolved;
+	}
+
+	static bool createDirectories(const QFileInfo &info, std::error_code &error)
+	{
+		// A device name can be hidden by a child component. Resolve each
+		// missing parent separately, just like QDir::mkpath.
+		QStringList missing;
+		QFileInfo current(QDir::cleanPath(info.absoluteFilePath()));
+		while (!current.isDir()) {
+			missing.prepend(current.filePath());
+			if (current.isRoot() || current.path() == current.filePath()) {
+				break;
+			}
+			current.setFile(current.path());
+		}
+		for (const QString &dir : missing) {
+			const auto path = longFileName(dir, error);
+			if (error) {
+				return false;
+			}
+			if (!std::filesystem::create_directory(path, error) && (error || !std::filesystem::is_directory(path, error))) {
+				return false;
+			}
+		}
+		return true;
+	}
+#else
+	static bool createDirectories(const QFileInfo &info, std::error_code &error)
+	{
+		const std::filesystem::path path = info.filesystemFilePath();
+		std::filesystem::create_directories(path, error);
+		// Some standard libraries report success for an existing file.
+		return !error && std::filesystem::is_directory(path, error);
 	}
 #endif
 
@@ -159,29 +215,20 @@ bool ensureDirectoryExists(const QString &dir)
 		return false;
 	}
 
-	if (QDir(dir).exists()) {
-		return true;
-	}
-
 	const QFileInfo info(dir);
 	QString reason;
 	if (!info.isNativePath()) {
-		// Android content URIs and Qt resources need their Qt file engine.
-		if (QDir().mkpath(dir)) {
+		// mkpath uses the receiver's file engine, which matters for Android
+		// content URIs and Qt resources.
+		if (info.isDir() || QDir(dir).mkpath(dir)) {
 			return true;
 		}
 		reason = QStringLiteral("Qt file engine did not provide an error description");
 	} else {
-		#ifdef Q_OS_WIN
-			const std::filesystem::path path(longFileName(dir).toStdWString());
-		#else
-			const std::filesystem::path path = info.filesystemFilePath();
-		#endif
+		// An existing file is a blocker, regardless of how the standard library
+		// reports a create request for an already existing path.
 		std::error_code error;
-		std::filesystem::create_directories(path, error);
-		// The standard does not treat an already existing path as an error, even when it is not a directory,
-		// so whether a file in the way is reported depends on the standard library: check the result instead.
-		if (!error && std::filesystem::is_directory(path, error)) {
+		if (info.isDir() || (!info.exists() && createDirectories(info, error))) {
 			return true;
 		}
 		if (!error) {
