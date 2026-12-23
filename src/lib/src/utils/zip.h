@@ -5,6 +5,6 @@
 
 
 bool createZip(const QString &filePath, const QHash<QString, QString> &files);
-bool unzipFile(const QString &filePath, const QString &destinationDir);
+bool unzipFile(const QString &filePath, const QString &destinationDir, bool flatOnly = false);
 
 #endif // ZIP_H
