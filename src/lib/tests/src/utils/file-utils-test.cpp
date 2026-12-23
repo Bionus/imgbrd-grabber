@@ -9,6 +9,26 @@
 
 TEST_CASE("File utils")
 {
+	SECTION("A new destination stays absent after an empty source or a failed write")
+	{
+		class UnwritableFile : public QTemporaryFile
+		{
+			protected:
+				qint64 writeData(const char *, qint64) override { return -1; }
+		};
+
+		QTemporaryFile source;
+		REQUIRE(source.open());
+		const QString destination = source.fileName() + ".xmp";
+		QTemporaryFile output;
+		REQUIRE_FALSE(prepareNewFile(source.fileName(), destination, output));
+		REQUIRE(source.write("metadata") == 8);
+		source.close();
+		UnwritableFile failed;
+		REQUIRE_FALSE(prepareNewFile(source.fileName(), destination, failed));
+		REQUIRE_FALSE(QFile::exists(destination));
+	}
+
 	SECTION("copyRecursively")
 	{
 		QString from = QDir::toNativeSeparators("tests/resources/recurse/");
