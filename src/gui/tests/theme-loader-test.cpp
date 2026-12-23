@@ -143,6 +143,20 @@ TEST_CASE("ThemeLoader")
 		const QPalette palette = qApp->palette();
 		const QString path = tmpDir.path() + "/Accent";
 
+		SECTION("A transparent icon keeps its original URL and a missing theme clears the stylesheet")
+		{
+			createTheme(path, "/* @accent-colors #1A72BB */\nQCheckBox::indicator { image: url(img/focus.png); }\n");
+			QImage icon(4, 4, QImage::Format_ARGB32);
+			icon.fill(Qt::transparent);
+			REQUIRE(icon.save(path + "/img/focus.png"));
+			settings.setValue("Interface/scaleFontSize", false);
+			ThemeLoader loader(tmpDir.path() + "/", &settings);
+			REQUIRE(loader.setTheme("Accent"));
+			REQUIRE(qApp->styleSheet().contains("url(" + path + "/img/focus.png)"));
+			REQUIRE_FALSE(loader.setTheme("Missing"));
+			REQUIRE(qApp->styleSheet().isEmpty());
+		}
+
 		SECTION("Replace the accent colors of a theme")
 		{
 			createTheme(path, "/* @accent-colors #346792 #1A72BB */\nQWidget { background: #346792; color: #DFE1E2; }\nQLineEdit:focus { border: 1px solid #1A72BB; }\nQCheckBox::indicator { image: url(img/normal.png); }\nQCheckBox::indicator:focus { image: url(img/focus.png); }\n");
