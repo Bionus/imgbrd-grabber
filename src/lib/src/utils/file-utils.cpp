@@ -1,8 +1,10 @@
 #include "file-utils.h"
 #include "logger.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <QString>
 #include <QStringList>
 
@@ -46,6 +48,53 @@ bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite)
 		}
 	}
 
+	return true;
+}
+
+static bool transferFile(QFile &source, QFileDevice &output)
+{
+	const qint64 size = source.size();
+	if (size <= 0) {
+		return false;
+	}
+	while (!source.atEnd()) {
+		const QByteArray chunk = source.read(1024 * 1024);
+		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
+			return false;
+		}
+	}
+	return source.error() == QFileDevice::NoError && output.pos() == size && output.flush();
+}
+
+// Leave commit to the caller so it can recheck the destination after a long transfer.
+bool prepareFileReplacement(const QString &sourcePath, QSaveFile &output)
+{
+	QFile source(sourcePath);
+	output.setDirectWriteFallback(false);
+	return source.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly) && transferFile(source, output);
+}
+
+bool prepareNewFile(const QString &sourcePath, const QString &destination, QTemporaryFile &output)
+{
+	// The final rename must stay on the destination filesystem, even if the
+	// configured work directory is on a different drive.
+	output.setFileTemplate(QFileInfo(destination).dir().filePath(".grabber-XXXXXX"));
+	QFile source(sourcePath);
+	if (!source.open(QIODevice::ReadOnly) || !output.open() || !transferFile(source, output)) {
+		return false;
+	}
+	output.setPermissions(source.permissions());
+	return true;
+}
+
+bool commitNewFile(QTemporaryFile &output, const QString &destination)
+{
+	// A sidecar created by another program always wins. QTemporaryFile::rename
+	// will neither overwrite it nor fall back to copying to the final name.
+	if (!output.rename(destination)) {
+		return false;
+	}
+	output.setAutoRemove(false);
 	return true;
 }
 

@@ -1,6 +1,8 @@
 #include <QFile>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include "models/md5-database/md5-database-sqlite.h"
 #include "catch.h"
 #include "raii-helpers.h"
@@ -16,6 +18,15 @@ TEST_CASE("Md5DatabaseSqlite")
 		init.add("5a105e8b9d40e1329780d62ea2265d8a", "tests/resources/image_1x1.png");
 		init.add("5a105e8b9d40e1329780d62ea2265d8a", "tests/resources/image_200x200.png");
 		init.add("ad0234829205b9033196ba818f7a872b", "tests/resources/image_1x1.png");
+	}
+
+	SECTION("A failed snapshot returns no paths")
+	{
+		Md5DatabaseSqlite md5s("tests/resources/md5s-test.sqlite", &settings);
+		REQUIRE(md5s.getAll().size() == 3);
+		QSqlQuery query(QSqlDatabase::database("MD5 database - tests/resources/md5s-test.sqlite"));
+		REQUIRE(query.exec("DROP TABLE md5s"));
+		REQUIRE(md5s.getAll().isEmpty());
 	}
 
 	SECTION("The constructor should load all the MD5s in memory")

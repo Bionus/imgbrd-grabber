@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QScopedPointer>
@@ -216,6 +217,55 @@ TEST_CASE("Filename")
 		assertPath(profile, img,
 			"%artist%/%copyright%/%character%/%md5%.%ext%",
 			"artist1/crossover/1bc29b36f623ba82aaf6724fd3b16718.jpg");
+	}
+	SECTION("Date fallbacks")
+	{
+		const QDateTime postDate(QDate(2020, 1, 2), QTime(3, 4, 5), Qt::UTC);
+		const QDateTime downloadDate(QDate(2024, 6, 7), QTime(8, 9, 10), Qt::UTC);
+
+		// Valid dates are kept, missing ones use the download date
+		QMap<QString, Token> tokens {
+			{ "date", Token(QVariant(postDate)) },
+			{ "merged_date", Token([]() { return QVariant(); }) },
+		};
+		// Conditions use the source data even when the output falls back to the file date.
+		REQUIRE(Filename("<%date%?dated:undated>-<%merged_date%?known:missing>-%merged_date:format=yyyy%").path(tokens, profile, "", 0, Filename::Complex, downloadDate) == QStringList("dated-missing-2024"));
+		Filename::addDateFallbacks(tokens, downloadDate);
+		REQUIRE(tokens["date"].value().toDateTime() == postDate);
+		REQUIRE(tokens["merged_date"].value().toDateTime() == downloadDate);
+
+		// Missing tokens are added
+		QMap<QString, Token> empty;
+		Filename::addDateFallbacks(empty, downloadDate);
+		REQUIRE(empty["date"].value().toDateTime() == downloadDate);
+		REQUIRE(empty["merged_date"].value().toDateTime() == downloadDate);
+	}
+	SECTION("Posts without a date use the download date")
+	{
+		details.remove("created_at");
+		auto noDate = ImageFactory::build(site, details, profile);
+		REQUIRE(!noDate->createdAt().isValid());
+
+		const QString year = QDateTime::currentDateTime().toString("yyyy");
+		REQUIRE(Filename("%date:format=yyyy%").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
+		REQUIRE(Filename("<%date%?dated:undated>-<%merged_date%?known:missing>").path(*noDate, profile, "", 7, Filename::Complex) == QStringList("undated-missing"));
+		REQUIRE(Filename("javascript:String(date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
+		REQUIRE(Filename("javascript:String(merged_date.getFullYear())").path(*noDate, profile, "", 7, Filename::Complex) == QStringList(year));
+	}
+	SECTION("Merged tokens use the settings of their base token")
+	{
+		settings->setValue("Save/general_sep", "+");
+		const auto path = [&](const QString &format) {
+			return Filename(format).path(*img, profile, "", 7, Filename::Complex);
+		};
+
+		for (const QString &type : { "general", "artist", "copyright", "character", "model", "species", "meta", "contributor", "photo_set", "lore" }) {
+			CAPTURE(type);
+			REQUIRE(path("%merged_" + type + "%") == path("%" + type + "%"));
+		}
+		REQUIRE(path("%merged_general%").first().contains("+"));
+		REQUIRE(path("%merged_character%") == QStringList("group"));
+		REQUIRE(path("%merged_species%") == QStringList("unknown"));
 	}
 	SECTION("PathEmptyDirs")
 	{
@@ -645,6 +695,54 @@ TEST_CASE("Filename")
 		assertPath(profile, img, "javascript:gallery.name + '/' + name + '-' + md5 + '.' + ext", "Test gallery name/-1bc29b36f623ba82aaf6724fd3b16718.jpg");
 	}
 
+	SECTION("PathGalleryCountAndPosition")
+	{
+		QMap<QString, QString> galleryDetails = details;
+		galleryDetails["type"] = "gallery";
+		galleryDetails["gallery_count"] = "12";
+		auto countedGallery = ImageFactory::build(site, galleryDetails, profile);
+
+		QMap<QString, QString> imageDetails = details;
+		imageDetails["position"] = "3";
+		auto galleryImg = ImageFactory::build(site, imageDetails, profile);
+		galleryImg->setParentGallery(countedGallery);
+
+		assertPath(profile, galleryImg, "%gallery.position%-%gallery.count%.%ext%", "3-12.jpg");
+		assertPath(profile, galleryImg, "%gallery.position:length=3%.%ext%", "003.jpg");
+		assertPath(profile, galleryImg, "javascript:gallery.position + '-' + gallery.count + '.' + ext", "3-12.jpg");
+	}
+
+	SECTION("PathGalleryCountUnknown")
+	{
+		// No "gallery_count" in the gallery details, and no position for the image
+		assertPath(profile, img, "<%gallery.count%-><%gallery.position%->%md5%.%ext%", "1bc29b36f623ba82aaf6724fd3b16718.jpg");
+	}
+
+	SECTION("PathSingleImageGallery")
+	{
+		// Images marked as a gallery of one image by their source (ex: Pixiv) are their own gallery
+		QMap<QString, QString> singleDetails = details;
+		singleDetails["gallery_count"] = "1";
+		singleDetails["position"] = "4";
+		auto single = ImageFactory::build(site, singleDetails, profile);
+
+		assertPath(profile, single, "%gallery.id%_p%gallery.position%-%gallery.count%-%position%.%ext%", "7331_p1-1-4.jpg");
+		assertPath(profile, single, "javascript:gallery.id + '_p' + gallery.position + '-' + gallery.count + '.' + ext", "7331_p1-1.jpg");
+		REQUIRE(single->counter().isEmpty());
+
+		// JavaScript filenames evaluate every token, including the "grabber" one that uses the default filename
+		settings->setValue("Save/filename", "javascript:gallery.id + '.' + ext");
+		auto singleJs = ImageFactory::build(site, singleDetails, profile);
+		assertPath(profile, singleJs, "javascript:gallery.id + '_p' + gallery.position + '.' + ext", "7331_p1.jpg");
+		settings->remove("Save/filename");
+
+		// Other standalone images are not part of any gallery
+		QMap<QString, QString> standaloneDetails = details;
+		standaloneDetails.remove("name");
+		auto standalone = ImageFactory::build(site, standaloneDetails, profile);
+		assertPath(profile, standalone, "<%gallery.id%_p%gallery.position%_>%md5%.%ext%", "1bc29b36f623ba82aaf6724fd3b16718.jpg");
+	}
+
 	SECTION("ExpandTokensSimple")
 	{
 		QString format = "%artist%/%copyright%/%character%/%md5%.%ext%";
@@ -673,6 +771,14 @@ TEST_CASE("Filename")
 		REQUIRE(replaces[1]["artist"].toString() == QString("artist1"));
 		REQUIRE(replaces[1]["copyright"].toString() == QString("crossover"));
 		REQUIRE(replaces[1]["character"].toString() == QString("character2"));
+	}
+	SECTION("JavaScript expands a merged variable independently of its base token")
+	{
+		settings->setValue("Save/character_multiple", "multiple");
+		const Filename merged("javascript:merged_character");
+		const Filename both("javascript:character + merged_character");
+		REQUIRE(merged.expandTokens(img->tokens(profile), settings).size() == 2);
+		REQUIRE(both.expandTokens(img->tokens(profile), settings).size() == 4);
 	}
 	SECTION("ExpandTokensMatrix")
 	{
@@ -891,6 +997,8 @@ TEST_CASE("Filename")
 		REQUIRE(Filename("javascript:md5 + '.' + ext").needExactTags(nullptr, settings) == 2);
 		REQUIRE(Filename("%character% %md5%.%ext%").needExactTags(nullptr, settings) == 1);
 		REQUIRE(Filename("%all:includenamespace% %md5%.%ext%").needExactTags(nullptr, settings) == 1);
+		REQUIRE(Filename("%merged_character% %md5%.%ext%").needExactTags(nullptr, settings) == 1);
+		REQUIRE(Filename("%websites% %md5%.%ext%").needExactTags(nullptr, settings) == 0);
 
 		Filename filename("%filename%.%ext%");
 		REQUIRE(filename.needExactTags() == 0);

@@ -62,6 +62,7 @@ bool Exiftool::setMetadata(const QString &file, const QMap<QString, QString> &me
 	commands.append("-m"); // Ignore minor errors
 
 	// Try to write metadata to the file first, unless we only want to write to the sidecar
+	bool originalOk = true;
 	if (sidecarFile != SidecarFile::Only) {
 		QStringList originalFileCommands(commands);
 		if (clear) {
@@ -72,23 +73,33 @@ bool Exiftool::setMetadata(const QString &file, const QMap<QString, QString> &me
 		}
 		originalFileCommands.append("-overwrite_original");
 
-		bool ok = execute(file, originalFileCommands.join("\n"), msecs);
+		originalOk = execute(file, originalFileCommands.join("\n"), msecs);
 
 		// Stop here if we only want to write to the original file
 		if (sidecarFile == SidecarFile::No) {
-			return ok;
+			return originalOk;
 		}
 
 		// Stop here on success if we only want to write sidecar files on error
-		if (ok && sidecarFile == SidecarFile::OnError) {
-			return ok;
+		if (originalOk && sidecarFile == SidecarFile::OnError) {
+			return true;
 		}
 	}
 
 	// If we're here, that means we either only want to write sidecar files, always want both, or an error occurred and we only write sidecars on error
+	// Like for the file itself, don't keep a backup ("<sidecar>_original") when updating an existing sidecar file
+	commands.append("-overwrite_original");
+	const bool sidecarOk = execute(sidecarPath(file, sidecarFileNoExtension), commands.join("\n"), msecs);
+	return sidecarOk && (sidecarFile != SidecarFile::Both || originalOk);
+}
+
+/**
+ * Get the path of the XMP sidecar file of a given file.
+ */
+QString Exiftool::sidecarPath(const QString &file, bool sidecarFileNoExtension)
+{
 	const QFileInfo info(file);
-	const QString sidecarFilename = (sidecarFileNoExtension ? info.path() + QDir::separator() + info.completeBaseName() : file) + ".xmp";
-	return execute(sidecarFilename, commands.join("\n"), msecs);
+	return (sidecarFileNoExtension ? info.path() + QDir::separator() + info.completeBaseName() : file) + ".xmp";
 }
 
 bool Exiftool::execute(const QString &file, const QString &command, int msecs)
@@ -98,16 +109,24 @@ bool Exiftool::execute(const QString &file, const QString &command, int msecs)
 		return false;
 	}
 
-	const QString toWrite = (command.isEmpty() ? "" : command + "\n") + file + "\n-execute\n";
+	// Number the commands, to ignore the late answer of a previous one that timed out
+	const QString number = QString::number(++m_commandNumber);
+	const QString ready = "{ready" + number + "}";
+	const QString toWrite = (command.isEmpty() ? "" : command + "\n") + file + "\n-execute" + number + "\n";
 	m_process.write(toWrite.toUtf8());
 
 	m_process.setReadChannel(QProcess::StandardOutput);
 
+	// The output can be received in several parts
+	QByteArray data;
 	while (m_process.waitForReadyRead(msecs)) {
-		QString output = QString::fromLocal8Bit(m_process.readAllStandardOutput()).trimmed();
-		log(QString("[Exiftool] %1").arg(output), Logger::Debug);
-		if (output.endsWith("{ready}")) {
-			return !output.contains("due to errors");
+		data.append(m_process.readAllStandardOutput());
+		const QString output = QString::fromLocal8Bit(data).trimmed();
+		if (output.endsWith(ready)) {
+			log(QString("[Exiftool] %1").arg(output), Logger::Debug);
+			// When no property is writable, Exiftool can send only the ready marker.
+			const QString result = output.section("{ready", -2, -2).section('}', -1).trimmed();
+			return !result.isEmpty() && !result.contains("due to errors");
 		}
 	}
 

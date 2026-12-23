@@ -1,12 +1,17 @@
-#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
+#include <QSharedPointer>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <utility>
 #include "commands/commands.h"
@@ -23,10 +28,13 @@
 #include "models/api/api.h"
 #include "models/api/api-endpoint.h"
 #include "models/image.h"
+#include "models/metadata-database/metadata-database.h"
 #include "models/page.h"
 #include "models/pool.h"
 #include "models/profile.h"
+#include "models/sidecar-repair.h"
 #include "models/site.h"
+#include "models/staged-metadata.h"
 #include "network/network-reply.h"
 #include "tags/tag.h"
 #include "tags/tag-database.h"
@@ -51,6 +59,7 @@ Image::Image(const Image &other)
 	m_parent = other.m_parent;
 	m_parentUrl = other.m_parentUrl;
 	m_isGallery = other.m_isGallery;
+	m_parentGallery = other.m_parentGallery;
 
 	m_id = other.m_id;
 
@@ -79,6 +88,7 @@ Image::Image(const Image &other)
 
 	m_extensionRotator = other.m_extensionRotator;
 	m_loadingDetails = other.m_loadingDetails;
+	m_loadedDetails = other.m_loadedDetails;
 }
 
 Image::Image(Profile *profile)
@@ -343,6 +353,12 @@ void Image::write(QJsonObject &json) const
 	json["tags"] = tags;
 	json["url"] = m_url.toString();
 	json["search"] = QJsonArray::fromStringList(m_search);
+	if (m_position > 0) {
+		json["position"] = m_position;
+	}
+	if (m_galleryCount > 0) {
+		json["gallery_count"] = m_galleryCount;
+	}
 
 	// Arbitrary tokens
 	QJsonObject jsonData;
@@ -423,6 +439,8 @@ bool Image::read(const QJsonObject &json, const QMap<QString, Site*> &sites)
 	m_name = decodeHtmlEntities(json["name"].toString());
 	m_id = json["id"].toString().toULongLong();
 	m_md5 = json["md5"].toString();
+	m_position = json.contains("position") ? json["position"].toInt() : 0;
+	m_galleryCount = json.contains("gallery_count") ? json["gallery_count"].toInt() : -1;
 
 	// Arbitrary tokens
 	if (json.contains("data")) {
@@ -465,8 +483,8 @@ void Image::loadDetails(bool rateLimit)
 		return;
 	}
 
-	if (m_loadedDetails || m_pageUrl.isEmpty()) {
-		emit finishedLoadingTags(LoadTagsResult::Ok);
+	if (m_loadedDetails || m_pageUrl.isEmpty() || m_parentSite->detailsApi() == nullptr) {
+		loadUgoiraDetails();
 		return;
 	}
 
@@ -593,44 +611,58 @@ void Image::parseDetails()
 
 	refreshTokens();
 
-	// If we load the details for an ugoira file that we will want to convert later, load the ugoira metadata as well
-	if (extension() == QStringLiteral("zip") && m_settings->value("Save/ConvertUgoira", false).toBool()) {
-		auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
-		if (endpoint != nullptr) {
-			const QString ugoiraDetailsUrl = endpoint->url(m_identity, 1, 1, {}, m_parentSite).url;
-
-			log(QStringLiteral("Loading image ugoira details from `%1`").arg(ugoiraDetailsUrl), Logger::Info);
-			auto *reply = m_parentSite->get(ugoiraDetailsUrl, Site::QueryType::Details);
-			reply->setParent(this);
-
-			connect(reply, &NetworkReply::finished, this, &Image::parseUgoiraDetails);
-			return;
-		}
+	loadUgoiraDetails();
+}
+void Image::loadUgoiraDetails()
+{
+	if (m_loadingDetails) {
+		return;
 	}
 
-	emit finishedLoadingTags(LoadTagsResult::Ok);
+	if (extension() != QStringLiteral("zip") || !m_settings->value("Save/ConvertUgoira", false).toBool() || !ugoiraFrameInformation().isEmpty()) {
+		emit finishedLoadingTags(LoadTagsResult::Ok);
+		return;
+	}
+
+	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	if (endpoint == nullptr) {
+		emit finishedLoadingTags(LoadTagsResult::Ok);
+		return;
+	}
+
+	const QUrl url = endpoint->url(identity(true), 1, 1, {}, m_parentSite).url;
+	log(QStringLiteral("Loading image ugoira details from `%1`").arg(url.toString(QUrl::RemoveQuery)), Logger::Info);
+	m_loadDetails = m_parentSite->get(url, Site::QueryType::Details);
+	m_loadDetails->setParent(this);
+	m_loadingDetails = true;
+	connect(m_loadDetails, &NetworkReply::finished, this, &Image::parseUgoiraDetails);
 }
 void Image::parseUgoiraDetails()
 {
-	auto *reply = qobject_cast<NetworkReply*>(sender());
-	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	auto *reply = m_loadDetails;
+	m_loadDetails = nullptr;
+	m_loadingDetails = false;
+	reply->deleteLater();
 
 	// Handle network errors
 	if (reply->error()) {
 		if (reply->error() != NetworkReply::NetworkError::OperationCanceledError) {
-			log(QStringLiteral("Loading ugoira details error for '%1': %2").arg(reply->url().toString(), reply->errorString()), Logger::Error);
+			log(QStringLiteral("Loading ugoira details error for '%1': %2").arg(reply->url().toString(QUrl::RemoveQuery), reply->errorString()), Logger::Error);
 		}
-		reply->deleteLater();
 		emit finishedLoadingTags(LoadTagsResult::NetworkError);
 		return;
 	}
 
 	// Parse the metadata
+	auto *endpoint = m_parentSite->apiEndpoint("ugoira_details");
+	if (endpoint == nullptr) {
+		emit finishedLoadingTags(LoadTagsResult::Error);
+		return;
+	}
 	const QString source = QString::fromUtf8(reply->readAll());
 	const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 	m_data["ugoira_metadata"] = endpoint->parseAny(source, statusCode);
 
-	reply->deleteLater();
 	emit finishedLoadingTags(LoadTagsResult::Ok);
 }
 
@@ -664,7 +696,7 @@ int Image::value() const
 	return 1200 * 900;
 }
 
-Image::SaveResult Image::preSave(const QString &path, Size size)
+Image::SaveResult Image::preSave(const QString &path, Size size, const QString &destination)
 {
 	bool force = false;
 
@@ -674,9 +706,9 @@ Image::SaveResult Image::preSave(const QString &path, Size size)
 		return SaveResult::AlreadyExistsDisk;
 	}
 
-	// Check MD5 database
+	// Check MD5 database, using the final destination for "same directory" checks when saving in a temporary directory
 	const QPair<QString, QString> md5action = size != Size::Thumbnail
-		? m_profile->md5Action(md5(), path)
+		? m_profile->md5Action(md5(), destination.isEmpty() ? path : destination)
 		: QPair<QString, QString>("save", "");
 	const QString &whatToDo = md5action.first;
 	const QString &md5Duplicate = md5action.second;
@@ -749,9 +781,61 @@ QString &pathTokens(QString &filename, const QString &path)
 		.replace("%dir:nobackslash%", QString(dir).replace("\\", "/"))
 		.replace("%dir%", dir);
 }
-QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic)
+
+/**
+ * When processing a file outside of its destination, check for conflicts at the destination instead of next to the
+ * processed file.
+ */
+static bool destinationExists(const QString &destination, const QString &newExt)
 {
+	if (destination.isEmpty()) {
+		return false;
+	}
+	const QFileInfo info(destination);
+	return QFile::exists(info.dir().filePath(info.completeBaseName() + "." + newExt));
+}
+
+/**
+ * Run the post-save operations that modify the file itself (extension fix, conversions, metadata).
+ *
+ * @param path The file to process.
+ * @param destination If the file is processed outside of its destination, the path it will be moved to, so that
+ *                    processing doesn't overwrite existing destination files when it is not allowed.
+ * @return The processed path and whether the conversion allows replacing its destination.
+ */
+Image::ProcessedFile Image::processFile(const QString &path, const QString &destination)
+{
+	QString ext = extension();
+	const QString fixedPath = fixExtension(path, ext, destination);
+	return convertFile(fixedPath, ext, destination);
+}
+
+QString Image::fixExtension(const QString &path, QString &ext, const QString &destination)
+{
+	// Guess extension from file header
+	if (m_settings->value("Save/headerDetection", true).toBool() && getExtension(path) == ext) {
+		const QString headerExt = getExtensionFromHeader(path);
+		if (!headerExt.isEmpty() && headerExt != ext) {
+			log(QStringLiteral("Invalid file extension (%1 to %2) for `%3`").arg(ext, headerExt, path), Logger::Info);
+			const QFileInfo info(path);
+			const QString newPath = info.path() + QDir::separator() + info.completeBaseName() + "." + headerExt;
+			if (destinationExists(destination, headerExt) || !QFile::rename(path, newPath)) {
+				log(QStringLiteral("Error renaming from `%1` to `%2`").arg(path, newPath), Logger::Error);
+			} else {
+				ext = headerExt;
+				return QDir::toNativeSeparators(newPath);
+			}
+		}
+	}
+
+	return path;
+}
+
+Image::ProcessedFile Image::postSaving(const QString &originalPath, Size size, bool addMd5, bool startCommands, int count, bool basic, bool process)
+{
+	// When processing in place, file modifications are interleaved with the other steps in their historical order
 	QString path = originalPath;
+	QString ext = extension();
 
 	// Save info to a text file
 	if (!basic) {
@@ -794,27 +878,14 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		}
 	}
 
-	QString ext = extension();
-
-	// Keep original date
-	if (m_settings->value("Save/keepDate", true).toBool()) {
-		setFileCreationDate(path, createdAt());
+	// Set the file date (original or source date), otherwise keep the download date
+	const QDateTime date = fileDate(m_profile);
+	if (date.isValid()) {
+		setFileCreationDate(path, date);
 	}
 
-	// Guess extension from file header
-	if (m_settings->value("Save/headerDetection", true).toBool() && getExtension(path) == ext) {
-		const QString headerExt = getExtensionFromHeader(path);
-		if (!headerExt.isEmpty() && headerExt != ext) {
-			log(QStringLiteral("Invalid file extension (%1 to %2) for `%3`").arg(ext, headerExt, path), Logger::Info);
-			const QFileInfo info(path);
-			const QString newPath = info.path() + QDir::separator() + info.completeBaseName() + "." + headerExt;
-			if (!QFile::rename(path, newPath)) {
-				log(QStringLiteral("Error renaming from `%1` to `%2`").arg(path, newPath), Logger::Error);
-			} else {
-				path = QDir::toNativeSeparators(newPath);
-				ext = headerExt;
-			}
-		}
+	if (process) {
+		path = fixExtension(path, ext);
 	}
 
 	// Commands
@@ -833,12 +904,56 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		commands.after();
 	}
 
+	ProcessedFile processed { path };
+	if (process) {
+		const QString previousPath = path;
+		const QDateTime previousDate = QFileInfo(path).lastModified();
+		processed = convertFile(path, ext);
+		path = processed.path;
+
+		// Converting a file or writing metadata into it resets its date
+		if (date.isValid() && (path != previousPath || QFileInfo(path).lastModified() != previousDate)) {
+			setFileCreationDate(path, date);
+		}
+	}
+
+	if (addMd5) {
+		m_profile->addMd5(md5(), path);
+	}
+
+	setSavePath(path, size);
+	return processed;
+}
+
+Image::ProcessedFile Image::convertFile(const QString &originalPath, QString &ext, const QString &destination)
+{
+	QString path = originalPath;
+	bool overwriteOutput = false;
+	const auto converted = [&](const QString &result, bool overwrite) {
+		// Only a successful conversion can allow replacement at the final destination.
+		if (result != path) {
+			path = result;
+			overwriteOutput = overwrite;
+		}
+		ext = getExtension(path);
+	};
+	const auto canWrite = [&destination](const QString &newExt, bool overwrite) {
+		if (!overwrite && destinationExists(destination, newExt)) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `%2`").arg(destination, newExt), Logger::Error);
+			return false;
+		}
+		return true;
+	};
+
 	// FFmpeg
 	if (ext == QStringLiteral("webm")) {
-		const bool remux = m_settings->value("Save/FFmpegRemuxWebmToMp4", false).toBool();
-		const bool convert = m_settings->value("Save/FFmpegConvertWebmToMp4", false).toBool();
+		const bool remuxEnabled = m_settings->value("Save/FFmpegRemuxWebmToMp4", false).toBool();
+		const bool convertEnabled = m_settings->value("Save/FFmpegConvertWebmToMp4", false).toBool();
 		const bool overwrite = m_settings->value("Save/FFmpegConvertOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/FFmpegConvertTimeout", 30000).toInt();
+		const bool blocked = (remuxEnabled || convertEnabled) && !overwrite && destinationExists(destination, "mp4");
+		const bool remux = remuxEnabled && !blocked;
+		const bool convert = convertEnabled && !blocked;
 
 		// We can only remux VP9 to MP4 as VP8 is not compatible with the MP4 container and needs conversion instead
 		if (remux && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")) {
@@ -847,21 +962,23 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		} else if (convert) {
 			path = FFmpeg::convert(path, "mp4", overwrite, true, timeout);
 			ext = getExtension(path);
+		} else if (blocked && (convertEnabled || (remuxEnabled && FFmpeg::getVideoCodec(path) == QStringLiteral("vp9")))) {
+			log(QStringLiteral("Processing the file `%1` would overwrite another file with the extension `mp4`").arg(destination), Logger::Error);
 		}
+		overwriteOutput = path != originalPath && overwrite;
 	}
 
 	// Image conversion
 	const QString targetImgExt = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/to").toString().toLower();
-	if (!targetImgExt.isEmpty()) {
+	const bool imgOverwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
+	if (!targetImgExt.isEmpty() && canWrite(targetImgExt, imgOverwrite)) {
 		const QString backend = m_settings->value("Save/ImageConversion/" + ext.toUpper() + "/backend", m_settings->value("Save/ImageConversionBackend", "ImageMagick")).toString();
-		const bool overwrite = m_settings->value("Save/ImageConversionOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
 		if (backend == QStringLiteral("ImageMagick")) {
-			path = ImageMagick::convert(path, targetImgExt, overwrite, true, timeout);
+			converted(ImageMagick::convert(path, targetImgExt, imgOverwrite, true, timeout), imgOverwrite);
 		} else if (backend == QStringLiteral("FFmpeg")) {
-			path = FFmpeg::convert(path, targetImgExt, overwrite, true, timeout);
+			converted(FFmpeg::convert(path, targetImgExt, imgOverwrite, true, timeout), imgOverwrite);
 		}
-		ext = getExtension(path);
 	}
 
 	// Ugoira conversion
@@ -870,32 +987,70 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 		const bool deleteOriginal = m_settings->value("Save/ConvertUgoiraDeleteOriginal", false).toBool();
 		const bool overwrite = m_settings->value("Save/ConvertUgoiraOverwrite", true).toBool();
 		const int timeout = m_settings->value("Save/ConvertUgoiraTimeout", 30000).toInt();
-		path = FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout);
-		ext = getExtension(path);
+		if (canWrite(targetUgoiraExt, overwrite)) {
+			converted(FFmpeg::convertUgoira(path, ugoiraFrameInformation(), targetUgoiraExt, overwrite, deleteOriginal, timeout), overwrite);
+		}
 	}
 
 	// Metadata
+	const bool metadataWritten = writeMetadata(path, ext, QDateTime::currentDateTime());
+	return { path, overwriteOutput, metadataWritten };
+}
+
+/**
+ * Write the configured metadata (Windows properties and Exiftool) to the given file.
+ *
+ * @param downloadDate The date used for posts without a date.
+ * @param sidecarOnly Whether to skip the metadata that can only be written into the file itself (Windows properties).
+ * @return Whether the metadata was written. A missing Exiftool is not an error, as it would otherwise be tried again forever.
+ */
+bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly)
+{
+	// The known sources may have changed since the tokens were generated
+	refreshTokens();
+
+	// Only read stored gallery data when there is a property to write.
+	QMap<QString, Token> tokens;
+	const auto expand = [&](const QString &format) {
+		if (tokens.isEmpty()) {
+			tokens = metadataTokens();
+		}
+		return Filename(format).path(tokens, m_profile, "", 0, Filename::Complex, downloadDate);
+	};
+	bool ok = true;
+
 	#ifdef WIN_FILE_PROPS
 		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
-		if (exts.isEmpty() || exts.contains(ext)) {
+		if (!sidecarOnly && (exts.isEmpty() || exts.contains(ext, SidecarCaseSensitivity))) {
 			const auto metadataPropsys = getMetadataPropsys(m_settings);
-			if (m_settings->value("Save/MetadataPropsysClear", false).toBool()) {
-				clearAllWindowsProperties(path);
+
+			// Files that can't be written to (used by another program...) are tried again later, unlike properties they don't support
+			const bool clear = m_settings->value("Save/MetadataPropsysClear", false).toBool();
+			if ((clear || !metadataPropsys.isEmpty()) && !QFile(path).open(QFile::ReadWrite)) {
+				log(QStringLiteral("Cannot write Windows properties into `%1`").arg(path), Logger::Error);
+				ok = false;
+			}
+
+			if (clear && clearAllWindowsProperties(path) == WindowsPropertyResult::CommitFailed) {
+				ok = false;
 			}
 			for (const auto &pair : metadataPropsys) {
-				const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
-				if (!values.isEmpty()) {
-					setWindowsProperty(path, pair.first, values.first());
+				const QStringList values = expand(pair.second);
+				if (!values.isEmpty() && setWindowsProperty(path, pair.first, values.first()) == WindowsPropertyResult::CommitFailed) {
+					ok = false;
 				}
 			}
 		}
+	#else
+		Q_UNUSED(sidecarOnly)
 	#endif
+
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
-	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext)) {
+	if (exiftoolExts.isEmpty() || exiftoolExts.contains(ext, SidecarCaseSensitivity)) {
 		QMap<QString, QString> metadata;
 		const auto metadataExiftool = getMetadataExiftool(m_settings);
 		for (const auto &pair : metadataExiftool) {
-			const QStringList values = Filename(pair.second).path(*this, m_profile, "", 0, Filename::Complex);
+			const QStringList values = expand(pair.second);
 			if (!values.isEmpty()) {
 				metadata.insert(pair.first, values.first());
 			}
@@ -908,25 +1063,463 @@ QString Image::postSaving(const QString &originalPath, Size size, bool addMd5, b
 				{"both", Exiftool::SidecarFile::Both},
 				{"only", Exiftool::SidecarFile::Only},
 			};
+			const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
+			auto mode = sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError);
+			if (omitExtension && mode != Exiftool::SidecarFile::No && hasSharedSidecar(path, exiftoolExts)) {
+				// A new download can share its XMP with a different file already on disk.
+				log(QStringLiteral("Skipping shared sidecar for `%1`").arg(path), Logger::Warning);
+				if (mode == Exiftool::SidecarFile::Only) {
+					return false;
+				}
+				if (mode == Exiftool::SidecarFile::Both) {
+					ok = false;
+				}
+				mode = Exiftool::SidecarFile::No;
+			}
 			Exiftool &exiftool = m_profile->getExiftool();
-			exiftool.start();
-			exiftool.setMetadata(
+			const bool written = !exiftool.start() || exiftool.setMetadata(
 				path,
 				metadata,
 				m_settings->value("Save/MetadataExiftoolClear", false).toBool(),
 				m_settings->value("Save/MetadataExiftoolKeepColorProfile", true).toBool(),
-				sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError),
-				m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+				mode,
+				omitExtension
 			);
+			if (!written) {
+				ok = false;
+			}
 		}
 	}
 
-	if (addMd5) {
-		m_profile->addMd5(md5(), path);
+	return ok;
+}
+
+/**
+ * Check whether writing metadata can modify the file itself, and not only its sidecar file.
+ */
+bool Image::writesMetadataIntoFile(const QString &ext) const
+{
+	#ifdef WIN_FILE_PROPS
+		const QStringList exts = m_settings->value("Save/MetadataPropsysExtensions", "jpg jpeg mp4").toString().split(' ', Qt::SkipEmptyParts);
+		if ((exts.isEmpty() || exts.contains(ext, SidecarCaseSensitivity)) && (m_settings->value("Save/MetadataPropsysClear", false).toBool() || !getMetadataPropsys(m_settings).isEmpty())) {
+			return true;
+		}
+	#endif
+
+	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	return (exiftoolExts.isEmpty() || exiftoolExts.contains(ext, SidecarCaseSensitivity))
+		&& !getMetadataExiftool(m_settings).isEmpty()
+		&& m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("only");
+}
+
+/**
+ * Write the metadata of an existing file to copies in the temporary directory, then move them back.
+ *
+ * @param path The path of the existing file.
+ * @param downloadDate The date used for posts without a date.
+ * @param sidecarOnly Whether to only write the sidecar file.
+ * @param mediaReplaced Set to true if the media was replaced, even if moving the sidecar then failed.
+ * @return Whether the metadata was written and moved back.
+ */
+bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly, bool &mediaReplaced)
+{
+	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
+	if (!dir.isValid()) {
+		log(QStringLiteral("Could not create a temporary directory to update the metadata of `%1`: %2").arg(path, dir.errorString()), Logger::Error);
+		return false;
 	}
 
-	setSavePath(path, size);
-	return path;
+	// Replace the target of symbolic links instead of the links themselves
+	const QFileInfo info(path);
+	const QString target = info.isSymbolicLink() ? info.canonicalFilePath() : path;
+
+	const QString ext = getExtension(path);
+	const bool sidecarNoExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
+	const QString workPath = dir.filePath(info.fileName());
+	const QString sidecar = Exiftool::sidecarPath(path, sidecarNoExtension);
+	const QString workSidecar = Exiftool::sidecarPath(workPath, sidecarNoExtension);
+
+	const auto fileState = [](const QString &file) {
+		const QFileInfo fileInfo(file);
+		return qMakePair(fileInfo.lastModified(), fileInfo.size());
+	};
+	const auto targetBefore = fileState(target);
+	const auto targetSidecarBefore = fileState(sidecar);
+	const bool sidecarExisted = QFile::exists(sidecar);
+	if (sidecarOnly && sidecarExisted) {
+		return false;
+	}
+
+	// Only copy the file itself if its metadata can be written into it, as files can be large
+	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
+	if ((intoFile && !QFile::copy(path, workPath)) || (sidecarExisted && !QFile::copy(sidecar, workSidecar))) {
+		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
+		return false;
+	}
+	// Same-length edits can finish in the same filesystem clock tick as the copy.
+	// Mark only the private copies so those writes are observable after processing.
+	const auto prepareCopy = [&](const QString &file) {
+		QFile copy(file);
+		if (copy.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+			copy.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1), QFileDevice::FileModificationTime);
+			copy.close();
+		}
+		return fileState(file);
+	};
+	const auto fileBefore = prepareCopy(workPath);
+	const auto sidecarBefore = prepareCopy(workSidecar);
+
+	const bool written = writeMetadata(workPath, ext, downloadDate, sidecarOnly);
+
+	// Keep each original in place until the complete replacement is on its
+	// filesystem. Stage both transfers before committing either one.
+	const bool changedMedia = intoFile && fileState(workPath) != fileBefore;
+	const bool changedSidecar = fileState(workSidecar) != sidecarBefore;
+	if (sidecarOnly && (!written || !changedSidecar)) {
+		return false;
+	}
+
+	StagedMetadata output(dir);
+	if (changedMedia && !output.prepareMedia(workPath, target)) {
+		return false;
+	}
+	if (changedSidecar && !output.prepareSidecar(workSidecar, sidecar, sidecarExisted)) {
+		return false;
+	}
+
+	// Another program may have edited either file while the copies were in transit.
+	if (fileState(target) != targetBefore || fileState(sidecar) != targetSidecarBefore) {
+		log(QStringLiteral("Not updating the metadata of `%1`, as it was modified by another program").arg(path), Logger::Warning);
+		return false;
+	}
+
+	return output.commit(mediaReplaced) && written;
+}
+
+/**
+ * Get the path of the XMP sidecar file holding the metadata of the given file, when Exiftool only writes metadata to sidecar files.
+ *
+ * @param path The path of the file.
+ * @return The path of its sidecar file, or an empty string if no sidecar-only metadata is written for this file.
+ */
+QString Image::onlySidecarPath(const QString &path) const
+{
+	if (m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("only") || getMetadataExiftool(m_settings).isEmpty()) {
+		return QString();
+	}
+
+	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	if (!exiftoolExts.isEmpty() && !exiftoolExts.contains(getExtension(path), SidecarCaseSensitivity)) {
+		return QString();
+	}
+
+	return Exiftool::sidecarPath(path, m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool());
+}
+
+// A search result may provide types for only some tags. Keep earlier types only
+// for tags still on this post and never override a type supplied by the source.
+static void retainTagTypes(MetadataDatabaseEntry &current, const MetadataDatabaseEntry &stored, const QList<Tag> &tags)
+{
+	QSet<QString> untyped(current.allTags.constBegin(), current.allTags.constEnd());
+	for (const Tag &tag : tags) {
+		// A type without a dedicated column (e.g. studio) is still a known type.
+		if (!tag.type().isUnknown()) {
+			untyped.remove(tag.text());
+		}
+	}
+	for (auto it = stored.tags.constBegin(); it != stored.tags.constEnd(); ++it) {
+		for (const QString &name : it.value()) {
+			if (untyped.remove(name)) {
+				current.tags[it.key()].append(name);
+			}
+		}
+	}
+}
+
+// Save As can copy a local file after the details request failed. Only a
+// successful parse tells us whether an empty tag list is authoritative.
+bool Image::needsMetadataDetails() const
+{
+	if (m_loadedDetails || m_id == 0 || !m_settings->value("Save/MetadataDatabase", false).toBool() || !m_parentSite->detailsApi()) {
+		return false;
+	}
+
+	const QStringList forced = m_parentSite->getApis().first()->forcedTokens();
+	return forced.contains("tags") || forced.contains("*") || (forced.contains("date") && !createdAt().isValid());
+}
+
+/**
+ * Store this image's metadata in the metadata database, if enabled.
+ */
+void Image::saveToMetadataDatabase(bool metadataWritten)
+{
+	// Withhold a new row after a failed write only if an existing-file update
+	// can retry it. Otherwise keep the source data for merging and offline repair.
+	if (!m_settings->value("Save/MetadataDatabase", false).toBool() || needsMetadataDetails()
+		|| (!metadataWritten && m_settings->value("Save/MetadataUpdateExisting", false).toBool())) {
+		return;
+	}
+
+	MetadataDatabase *database = m_profile->metadataDatabase();
+	if (database != nullptr) {
+		MetadataDatabaseEntry entry = metadataDatabaseEntry();
+
+		const QList<MetadataDatabaseEntry> storedEntries = database->get(entry.md5);
+		for (const MetadataDatabaseEntry &stored : storedEntries) {
+			if (stored.website == entry.website && stored.id == entry.id) {
+				retainTagTypes(entry, stored, m_tags);
+				break;
+			}
+		}
+
+		database->save(entry);
+	}
+}
+
+/**
+ * Update the metadata of an already existing file without downloading it again.
+ *
+ * @param path The path of the existing file.
+ * @param useTemporaryDirectory Whether to write the metadata in the temporary directory, then move the files back.
+ * @param sidecarOnly Whether to only write the sidecar file, leaving the file itself untouched.
+ * @return Whether the file existed and its metadata was updated.
+ */
+bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool sidecarOnly)
+{
+	if (!QFile::exists(path)) {
+		return false;
+	}
+
+	const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()
+		&& m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString() != QLatin1String("no")
+		&& !getMetadataExiftool(m_settings).isEmpty();
+	const auto extensions = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
+	if (omitExtension && (extensions.isEmpty() || extensions.contains(QFileInfo(path).suffix(), SidecarCaseSensitivity)) && hasSharedSidecar(path, extensions)) {
+		log(QStringLiteral("Skipping metadata update for `%1` because another file uses the same sidecar").arg(path), Logger::Warning);
+		return false;
+	}
+
+	log(QStringLiteral("Updating metadata of `%1`").arg(path), Logger::Info);
+
+	// Read missing dimensions from the media even when only the sidecar will be staged.
+	const QSize postSize = size();
+	if (postSize.isEmpty()) {
+		const QSize dimensions = QImageReader(path).size();
+		if (!dimensions.isEmpty()) {
+			setSize(dimensions, Size::Full);
+		}
+	}
+
+	const QFileInfo before(path);
+	const QDateTime previousDate = before.lastModified();
+	#ifdef Q_OS_WIN
+		const QDateTime previousBirth = before.birthTime();
+	#endif
+	bool mediaReplaced = false;
+	// A repair must never overwrite a sidecar created while Exiftool is running.
+	const bool ok = (sidecarOnly || useTemporaryDirectory)
+		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly, mediaReplaced)
+		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
+	// Other registered copies may have been resized differently.
+	if (size() != postSize) {
+		setSize(postSize, Size::Full);
+	}
+
+	// A rejected staged write must not change the timestamp of a concurrent edit.
+	if (sidecarOnly || (useTemporaryDirectory && !ok && !mediaReplaced) || !QFile::exists(path)) {
+		return ok;
+	}
+
+	// Writing metadata into the file resets its dates, even if something failed afterwards, but updating metadata should not change them
+	// The original date can still change if an older source was found since the last update
+	const QDateTime date = fileDate(m_profile);
+	if (date.isValid()) {
+		setFileCreationDate(path, date);
+	} else if (previousDate.isValid()) {
+		// Metadata writers can replace the file. Preserve distinct creation and modification times.
+		QFile file(path);
+		if (file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+			file.setFileTime(previousDate, QFileDevice::FileModificationTime);
+			#ifdef Q_OS_WIN
+				if (previousBirth.isValid()) {
+					file.setFileTime(previousBirth, QFileDevice::FileBirthTime);
+				}
+			#endif
+		}
+	}
+
+	return ok;
+}
+
+/**
+ * Get the setting deciding which date to give to saved files.
+ *
+ * @return "original" (oldest date of all the known sources), "source" (post date on the current website) or "download" (don't change the date).
+ */
+QString Image::fileDateMode(QSettings *settings)
+{
+	// Default to the value of the old "keep date" setting
+	const QString def = settings->value("Save/keepDate", true).toBool() ? QStringLiteral("source") : QStringLiteral("download");
+	return settings->value("Save/fileDate", def).toString();
+}
+
+// A search can omit a date previously loaded from the post's details page.
+// Prefer that post for refresh age and source dates, or use the oldest known date.
+QDateTime Image::metadataDate(Profile *profile, bool preferCurrentPost) const
+{
+	if (preferCurrentPost && createdAt().isValid()) {
+		return createdAt();
+	}
+
+	QDateTime oldest;
+	for (const MetadataDatabaseEntry &entry : knownSources(profile)) {
+		if (!entry.date.isValid()) {
+			continue;
+		}
+		if (preferCurrentPost && entry.website == m_parentSite->url() && entry.id == QString::number(m_id)) {
+			return entry.date;
+		}
+		if (!oldest.isValid() || entry.date < oldest) {
+			oldest = entry.date;
+		}
+	}
+	return oldest;
+}
+
+QDateTime Image::fileDate(Profile *profile) const
+{
+	const QString mode = fileDateMode(profile->getSettings());
+	if (mode == QLatin1String("source") || mode == QLatin1String("original")) {
+		return metadataDate(profile, mode == QLatin1String("source"));
+	}
+	return {};
+}
+
+GalleryMetadata Image::galleryMetadata() const
+{
+	// A source can mark a standalone image as a one-page work. Its search position is unrelated.
+	const Image *gallery = m_parentGallery.data();
+	if (!gallery && !m_isGallery && m_galleryCount == 1) {
+		gallery = this;
+	}
+	if (!gallery) {
+		return {};
+	}
+
+	GalleryMetadata result;
+	if (gallery->id() > 0) {
+		result.id = QString::number(gallery->id());
+	}
+	result.name = gallery->name();
+	result.date = gallery->createdAt();
+	result.position = gallery == this ? 1 : qMax(0, m_position);
+	result.count = qMax(0, gallery->m_galleryCount);
+	return result;
+}
+
+// Metadata updates and offline sidecar repair may have only a post ID and MD5.
+// Keep filename generation independent of whether the post has been saved before.
+QMap<QString, Token> Image::metadataTokens() const
+{
+	auto result = tokens(m_profile);
+	if (!m_settings->value("Save/MetadataDatabase", false).toBool() || !m_id) {
+		return result;
+	}
+
+	const auto sources = knownSources(m_profile);
+	for (const MetadataDatabaseEntry &source : sources) {
+		if (source.website != m_parentSite->url() || source.id != QString::number(m_id) || source.gallery.isEmpty()) {
+			continue;
+		}
+		const GalleryMetadata &gallery = source.gallery;
+		auto fields = result.value("gallery").value<QMap<QString, Token>>();
+		if (!gallery.id.isEmpty()) {
+			fields.insert("id", Token(gallery.id.toULongLong()));
+		}
+		fields.insert("name", Token(gallery.name));
+		if (gallery.date.isValid()) {
+			fields.insert("date", Token(gallery.date));
+		}
+		fields.insert("position", gallery.position > 0 ? Token(gallery.position) : Token(""));
+		fields.insert("count", gallery.count > 0 ? Token(gallery.count) : Token(""));
+		result.insert("gallery", Token(QVariant::fromValue(fields)));
+		break;
+	}
+	return result;
+}
+
+/**
+ * Build the metadata database entry for this image, using the current site as source.
+ */
+MetadataDatabaseEntry Image::metadataDatabaseEntry() const
+{
+	MetadataDatabaseEntry entry;
+	entry.md5 = md5();
+	entry.website = m_parentSite->url();
+	entry.id = m_id > 0 ? QString::number(m_id) : QString();
+	entry.rating = m_data.value("rating").toString();
+	entry.date = m_data.value("date").toDateTime();
+	entry.gallery = galleryMetadata();
+
+	for (const Tag &tag : m_tags) {
+		QString type = tag.type().name();
+		if (type == QLatin1String("idol")) {
+			type = QStringLiteral("model");
+		}
+		if (MetadataDatabase::TagTypes.contains(type)) {
+			entry.tags[type].append(tag.text());
+		}
+		entry.allTags.append(tag.text());
+	}
+
+	return entry;
+}
+
+/**
+ * List all the known sources for this image's file, using its MD5 to find matches in the metadata database.
+ * The current image is always part of the list, and its data takes precedence over the stored one.
+ */
+QList<MetadataDatabaseEntry> Image::knownSources(Profile *profile) const
+{
+	const MetadataDatabaseEntry current = metadataDatabaseEntry();
+
+	QList<MetadataDatabaseEntry> ret;
+	bool currentFound = false;
+
+	if (profile != nullptr && !current.md5.isEmpty() && profile->getSettings()->value("Save/MetadataDatabase", false).toBool()) {
+		MetadataDatabase *database = profile->metadataDatabase();
+		if (database != nullptr) {
+			const QList<MetadataDatabaseEntry> entries = database->get(current.md5);
+			for (const MetadataDatabaseEntry &entry : entries) {
+				if (entry.website == current.website && entry.id == current.id) {
+					// Don't lose a known date or tag types if they are missing from the current data
+					MetadataDatabaseEntry updated = current;
+					updated.gallery.fillMissing(entry.gallery);
+					if (!updated.date.isValid()) {
+						updated.date = entry.date;
+					}
+					// Keep merged tags available to Save As until the source returns
+					// an authoritative list, which can itself be empty.
+					if (updated.allTags.isEmpty() && needsMetadataDetails()) {
+						updated.allTags = entry.allTags;
+						updated.tags = entry.tags;
+					} else {
+						retainTagTypes(updated, entry, m_tags);
+					}
+					ret.append(updated);
+					currentFound = true;
+				} else {
+					ret.append(entry);
+				}
+			}
+		}
+	}
+
+	if (!currentFound) {
+		ret.append(current);
+	}
+
+	return ret;
 }
 
 void Image::remove(const QStringList &paths)
@@ -968,7 +1561,7 @@ int Image::fileSize() const { return m_sizes[Image::Size::Full]->fileSize; }
 int Image::width() const { return size(Image::Size::Full).width(); }
 int Image::height() const { return size(Image::Size::Full).height(); }
 const QStringList &Image::search() const { return m_search; }
-QDateTime Image::createdAt() const { return token<QDateTime>("date"); }
+QDateTime Image::createdAt() const { return m_data.value("date").toDateTime(); }
 QString Image::dateRaw() const { return token<QString>("date_raw"); }
 const QUrl &Image::fileUrl() const { return m_sizes[Size::Full]->url; }
 const QUrl &Image::pageUrl() const { return m_pageUrl; }
@@ -1009,6 +1602,12 @@ void Image::setSavePath(const QString &path, Size size)
 }
 QString Image::savePath(Size size) const
 { return m_sizes[size]->savePath(); }
+
+Image::Size Image::preferredDownloadSize() const
+{
+	const bool getOriginals = m_settings->value("Save/downloadoriginals", true).toBool();
+	return getOriginals || url(Size::Sample).isEmpty() ? Size::Full : Size::Sample;
+}
 
 Image::Size Image::preferredDisplaySize() const
 {
@@ -1060,6 +1659,15 @@ void Image::setParentGallery(const QSharedPointer<Image> &parentGallery)
 	if (m_search.isEmpty()) {
 		m_search = m_parentGallery->search();
 	}
+	refreshTokens();
+}
+int Image::galleryCount() const
+{
+	return m_galleryCount;
+}
+void Image::setGalleryCount(int galleryCount)
+{
+	m_galleryCount = galleryCount;
 	refreshTokens();
 }
 
@@ -1125,7 +1733,10 @@ QString Image::tooltip() const
 
 QString Image::counter() const
 {
-	return m_galleryCount > 0 ? QString::number(m_galleryCount) : (m_isGallery ? "?" : QString());
+	if (!m_isGallery) {
+		return QString();
+	}
+	return m_galleryCount > 0 ? QString::number(m_galleryCount) : "?";
 }
 
 QList<QStrP> Image::detailsData() const
@@ -1172,11 +1783,90 @@ QList<QStrP> Image::detailsData() const
 
 QString Image::md5() const
 {
-	if (m_md5.isEmpty()) {
-		return md5forced();
+	if (!m_md5.isEmpty()) {
+		return m_md5;
 	}
-	return m_md5;
+	return m_metadataMd5.isEmpty() ? md5forced() : m_metadataMd5;
 }
+
+// Keep a local match separate from the source MD5 serialized with the image.
+void Image::clearMetadataMd5()
+{
+	if (!m_metadataMd5.isEmpty()) {
+		m_metadataMd5.clear();
+		refreshTokens();
+	}
+}
+
+void Image::restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination)
+{
+	clearMetadataMd5();
+	if (size != Size::Full || !m_id || m_isGallery || !m_settings->value("Save/MetadataDatabase", false).toBool() || !m_md5.isEmpty()) {
+		return;
+	}
+
+	// On Kemono, for example, different users and services can share a numeric post ID.
+	for (auto it = m_identity.constBegin(); it != m_identity.constEnd(); ++it) {
+		if (it.key() != "id" && it.key() != "md5") {
+			return;
+		}
+	}
+
+	MetadataDatabase *database = m_profile->metadataDatabase();
+	if (!database) {
+		return;
+	}
+	m_metadataMd5 = database->md5ForPost(m_parentSite->url(), QString::number(m_id), galleryMetadata());
+	if (m_metadataMd5.isEmpty()) {
+		return;
+	}
+	refreshTokens();
+
+	// The viewer may already have loaded a registered copy whose embedded
+	// metadata changed its bytes. Never override a different, fresh download.
+	const QString localPath = savePath();
+	if (!localPath.isEmpty() && QFileInfo(localPath).isFile()) {
+		if (!matchesFile(localPath)) {
+			clearMetadataMd5();
+		}
+		return;
+	}
+
+	// A retained MD5 for a deleted file is not evidence of a local copy.
+	for (const QString &path : m_profile->md5Exists(m_metadataMd5)) {
+		if (QFileInfo(path).isFile()) {
+			return;
+		}
+	}
+
+	// An unregistered destination can only be checked after expanding %md5%.
+	if (!matchesDestination || !matchesDestination()) {
+		clearMetadataMd5();
+	}
+}
+
+/**
+ * Check that an existing file contains this image, since a filename collision does not mean that it does.
+ * Paths registered for its MD5 are trusted, as writing metadata into a file changes its hash.
+ * Without MD5 (some websites don't provide it, so it's only known after downloading the file), there is no way to know.
+ */
+bool Image::matchesFile(const QString &path) const
+{
+	const QString hash = md5();
+	if (hash.isEmpty()) {
+		return false;
+	}
+
+	const QString nativePath = QDir::toNativeSeparators(path);
+	for (const QString &registered : m_profile->md5Exists(hash)) {
+		if (QDir::toNativeSeparators(registered) == nativePath) {
+			return true;
+		}
+	}
+
+	return QString::compare(getFileMd5(path), hash, Qt::CaseInsensitive) == 0;
+}
+
 QString Image::md5forced() const
 {
 	return m_sizes[Image::Size::Full]->md5();
@@ -1262,6 +1952,29 @@ QStringList Image::paths(const Filename &filename, const QString &folder, int co
 	return filename.path(*this, m_profile, folder, count, Filename::Complex | Filename::Path);
 }
 
+/**
+ * Only keep the shortest version of copyrights sharing a common prefix (for example "fate" instead of "fate/stay night").
+ */
+static QStringList shortenCopyrights(const QStringList &copyrights)
+{
+	QStringList ret;
+	for (const QString &cop : copyrights) {
+		bool found = false;
+		for (QString &copyright : ret) {
+			if (copyright.left(cop.size()) == cop.left(copyright.size())) {
+				if (cop.size() < copyright.size()) {
+					copyright = cop;
+				}
+				found = true;
+			}
+		}
+		if (!found) {
+			ret.append(cop);
+		}
+	}
+	return ret;
+}
+
 QMap<QString, Token> Image::generateTokens(Profile *profile) const
 {
 	const QSettings *settings = profile->getSettings();
@@ -1324,22 +2037,7 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 
 	// Shorten copyrights
 	if (settings->value("Save/copyright_useshorter", true).toBool()) {
-		QStringList copyrights;
-		for (const QString &cop : details["copyright"]) {
-			bool found = false;
-			for (QString &copyright : copyrights) {
-				if (copyright.left(cop.size()) == cop.left(copyright.size())) {
-					if (cop.size() < copyright.size()) {
-						copyright = cop;
-					}
-					found = true;
-				}
-			}
-			if (!found) {
-				copyrights.append(cop);
-			}
-		}
-		details["copyright"] = copyrights;
+		details["copyright"] = shortenCopyrights(details["copyright"]);
 	}
 
 	// Tags
@@ -1359,6 +2057,141 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 	tokens.insert("all", Token(details["alls"]));
 	tokens.insert("all_namespaces", Token(details["alls_namespaces"]));
 
+	// All the known sources for this file, from the metadata database (lazy as it requires database access)
+	struct KnownSourcesCache
+	{
+		bool loaded = false;
+		QList<MetadataDatabaseEntry> entries;
+	};
+	const auto cache = QSharedPointer<KnownSourcesCache>::create();
+	const auto getKnownSources = [this, profile, cache]() -> const QList<MetadataDatabaseEntry> & {
+		if (!cache->loaded) {
+			cache->entries = this->knownSources(profile);
+			cache->loaded = true;
+		}
+		return cache->entries;
+	};
+	tokens.insert("websites", Token([getKnownSources]() {
+		QStringList ret;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			if (!ret.contains(entry.website)) {
+				ret.append(entry.website);
+			}
+		}
+		return QVariant(ret);
+	}));
+	tokens.insert("websiteids", Token([getKnownSources]() {
+		QStringList ret;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			ret.append(entry.id.isEmpty() ? entry.website : entry.website + ":" + entry.id);
+		}
+		return QVariant(ret);
+	}));
+	tokens.insert("websitenames", Token([getKnownSources, profile]() {
+		// Use the current name of each website, or its URL if it is not in the profile anymore
+		const QMap<QString, Site*> &sites = profile->getSites();
+		QStringList ret;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			const Site *site = sites.value(entry.website);
+			const QString name = site != nullptr ? site->name() : entry.website;
+			if (!ret.contains(name)) {
+				ret.append(name);
+			}
+		}
+		return QVariant(ret);
+	}));
+
+	// Tags merged from all the known sources for this file, using the same settings as their base token
+	const auto mergedTags = [getKnownSources, profile](const QString &type) {
+		const QStringList &ignore = profile->getIgnored();
+		QList<Tag> tags;
+		QSet<QString> found;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			QStringList names;
+			if (type.isEmpty()) {
+				names = entry.allTags;
+			} else {
+				// Ignored tags are moved to the "general" type
+				for (const QString &name : entry.tags.value(type)) {
+					if (type == QLatin1String("general") || !ignore.contains(name, Qt::CaseInsensitive)) {
+						names.append(name);
+					}
+				}
+				if (type == QLatin1String("general")) {
+					for (const QString &name : entry.allTags) {
+						if (ignore.contains(name, Qt::CaseInsensitive)) {
+							names.append(name);
+						}
+					}
+				}
+			}
+
+			for (const QString &name : names) {
+				const QString key = name.toLower();
+				if (!found.contains(key)) {
+					found.insert(key);
+					tags.append(Tag(name));
+				}
+			}
+		}
+
+		QStringList ret;
+		for (const Tag &tag : profile->getRemovedTags().filterTags(tags)) {
+			ret.append(tag.text());
+		}
+
+		// Shorten copyrights
+		if (type == QLatin1String("copyright") && profile->getSettings()->value("Save/copyright_useshorter", true).toBool()) {
+			ret = shortenCopyrights(ret);
+		}
+
+		return QVariant(ret);
+	};
+	tokens.insert("merged_all", Token([mergedTags]() { return mergedTags(QString()); }));
+	tokens.insert("merged_all_namespaces", Token([getKnownSources, mergedTags]() {
+		QMap<QString, QString> types;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			for (auto it = entry.tags.constBegin(); it != entry.tags.constEnd(); ++it) {
+				for (const QString &name : it.value()) {
+					const QString key = name.toLower();
+					if (!types.contains(key)) {
+						types.insert(key, it.key());
+					}
+				}
+			}
+		}
+		QStringList ret;
+		for (const QString &name : mergedTags(QString()).toStringList()) {
+			ret.append(types.value(name.toLower(), QStringLiteral("unknown")));
+		}
+		return QVariant(ret);
+	}));
+	for (const QString &type : MetadataDatabase::TagTypes) {
+		const Token base = tokens.value(type);
+		tokens.insert("merged_" + type, Token([mergedTags, type]() { return mergedTags(type); }, base.whatToDoDefault(), base.emptyDefault(), base.multipleDefault()));
+	}
+	tokens.insert("merged_date", Token([getKnownSources]() {
+		QDateTime ret;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			if (entry.date.isValid() && (!ret.isValid() || entry.date < ret)) {
+				ret = entry.date;
+			}
+		}
+
+		// Always use the same time zone, so that it doesn't depend on the website being processed
+		// Missing dates fall back to the download date when used in a filename (see Filename::addDateFallbacks)
+		return ret.isValid() ? QVariant(ret.toUTC()) : QVariant();
+	}));
+	tokens.insert("merged_rating", Token([getKnownSources]() {
+		QStringList ret;
+		for (const MetadataDatabaseEntry &entry : getKnownSources()) {
+			if (!entry.rating.isEmpty() && !ret.contains(entry.rating)) {
+				ret.append(entry.rating);
+			}
+		}
+		return QVariant(ret);
+	}));
+
 	// Extension
 	QString ext = extension();
 	if (settings->value("Save/noJpeg", true).toBool() && ext == "jpeg") {
@@ -1369,7 +2202,28 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 
 	// Variables
 	if (!m_parentGallery.isNull()) {
-		tokens.insert("gallery", Token([this, profile]() { return QVariant::fromValue(m_parentGallery->tokens(profile)); }));
+		tokens.insert("gallery", Token([this, profile]() {
+			QMap<QString, Token> galleryTokens = m_parentGallery->tokens(profile);
+
+			// Gallery-specific tokens, relative to the current image
+			const int galleryCount = m_parentGallery->galleryCount();
+			galleryTokens.insert("count", galleryCount > 0 ? Token(galleryCount) : Token(""));
+			galleryTokens.insert("position", m_position > 0 ? Token(m_position) : Token(""));
+
+			return QVariant::fromValue(galleryTokens);
+		}));
+	} else if (!m_isGallery && m_galleryCount == 1) {
+		// Images that the source marks as a single-image gallery (ex: Pixiv works with only one page) are their own gallery
+		tokens.insert("gallery", Token([this, profile]() {
+			QMap<QString, Token> galleryTokens = this->tokens(profile);
+			galleryTokens.remove("gallery");
+			// The "grabber" token evaluates the default filename with the tokens of the image, including this one
+			// Keeping it here would cause an infinite loop with JavaScript filenames, which evaluate every token
+			galleryTokens.remove("grabber");
+			galleryTokens.insert("count", Token(1));
+			galleryTokens.insert("position", Token(1));
+			return QVariant::fromValue(galleryTokens);
+		}));
 	}
 
 	// Extra tokens
@@ -1389,10 +2243,15 @@ QMap<QString, Token> Image::generateTokens(Profile *profile) const
 	return tokens;
 }
 
-QString Image::postSave(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count, bool basic)
+Image::ProcessedFile Image::postSave(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count, bool basic)
 {
 	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
 	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, basic);
+}
+QString Image::postSaveProcessed(const QString &path, Size size, SaveResult res, bool addMd5, bool startCommands, int count)
+{
+	static const QList<SaveResult> md5Results { SaveResult::Moved, SaveResult::Copied, SaveResult::Shortcut, SaveResult::Linked, SaveResult::Saved };
+	return postSaving(path, size, addMd5 && md5Results.contains(res), startCommands, count, false, false).path;
 }
 
 bool Image::isValid() const

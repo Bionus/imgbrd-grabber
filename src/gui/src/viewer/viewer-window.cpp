@@ -663,29 +663,32 @@ void ViewerWindow::replyFinishedDetails()
 
 	m_isAnimated = m_image->isAnimated();
 
-	const QString path1 = m_settings->value("Save/path").toString().replace("\\", "/");
-	const QStringList pth1s = m_image->paths(m_settings->value("Save/filename").toString(), path1, 0);
-	QString source1;
-	for (const QString &pth1 : pth1s) {
-		QFile file(pth1);
-		if (file.exists()) {
-			source1 = file.fileName();
+	// A filename collision must not become a trusted post/MD5 association on Save As.
+	const bool verify = m_settings->value("Save/MetadataDatabase", false).toBool();
+	const auto findLocal = [this, verify](const QString &suffix) {
+		const QString folder = m_settings->value("Save/path" + suffix).toString().replace("\\", "/");
+		const auto paths = m_image->paths(m_settings->value("Save/filename" + suffix).toString(), folder, 0);
+		for (const QString &path : paths) {
+			if (QFileInfo(path).isFile() && (!verify || m_image->matchesFile(path))) {
+				return path;
+			}
 		}
-	}
-
-	const QString path2 = m_settings->value("Save/path_favorites").toString().replace("\\", "/");
-	const QStringList pth2s = m_image->paths(m_settings->value("Save/filename_favorites").toString(), path2, 0);
-	QString source2;
-	for (const QString &pth2 : pth2s) {
-		QFile file(pth2);
-		if (file.exists()) {
-			source2 = file.fileName();
-		}
+		return QString();
+	};
+	QString source1, source2;
+	const auto findDestinations = [&]() {
+		source1 = findLocal(QString());
+		source2 = findLocal(QStringLiteral("_favorites"));
+		return !source1.isEmpty() || !source2.isEmpty();
+	};
+	m_image->restoreMetadataMd5(Image::Size::Full, findDestinations);
+	if (source1.isEmpty() && source2.isEmpty()) {
+		findDestinations();
 	}
 
 	QPair<QString, QString> md5ActionPair = m_profile->md5Action(m_image->md5(), !source1.isEmpty() ? source1 : source2);
 	QString md5Action = md5ActionPair.first;
-	QString md5Exists = md5ActionPair.second;
+	const QString md5Exists = QFileInfo(md5ActionPair.second).isFile() ? md5ActionPair.second : QString();
 
 	QString imagePath = m_image->savePath();
 
@@ -988,13 +991,19 @@ void ViewerWindow::saveImage(bool fav)
 void ViewerWindow::saveImageNow()
 {
 	if (m_pendingAction == PendingSaveAs) {
-		if (QFile::exists(m_saveAsPending)) {
+		const bool sameFile = QFileInfo(m_imagePath) == QFileInfo(m_saveAsPending);
+		if (!sameFile && QFile::exists(m_saveAsPending)) {
 			QFile::remove(m_saveAsPending);
 		}
-		bool ok = QFile(m_imagePath).copy(m_saveAsPending);
-		auto result = ok ? Image::SaveResult::Saved : Image::SaveResult::Error;
-		const Image::Size size = Image::Size::Full; // FIXME: depends on the size of m_imagePath
-		m_image->postSave(m_saveAsPending, size, result, true, true, 1);
+		const bool ok = sameFile || QFile(m_imagePath).copy(m_saveAsPending);
+		const auto result = ok ? Image::SaveResult::Saved : Image::SaveResult::Error;
+		const Image::Size size = m_imagePath == m_image->savePath() ? Image::Size::Full : Image::Size::Sample;
+		if (ok && !sameFile) {
+			const auto processed = m_image->postSave(m_saveAsPending, size, result, true, true, 1);
+			if (size == Image::Size::Full) {
+				m_image->saveToMetadataDatabase(processed.metadataWritten);
+			}
+		}
 		saveImageNowSaved(m_image, QList<ImageSaveResult> {{ m_saveAsPending, size, result }});
 		return;
 	}

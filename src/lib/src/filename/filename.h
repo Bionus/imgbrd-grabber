@@ -1,6 +1,7 @@
 #ifndef FILENAME_H
 #define FILENAME_H
 
+#include <QDateTime>
 #include <QFlags>
 #include <QList>
 #include <QMap>
@@ -66,7 +67,7 @@ class Filename
 		void setEscapeMethod(QString (*)(const QVariant &));
 
 		QStringList path(const Image &img, Profile *profile, const QString &pth = "", int counter = 0, PathFlags flags = Default) const;
-		QStringList path(QMap<QString, Token> tokens, Profile *profile, QString folder = "", int counter = 0, PathFlags flags = Default) const;
+		QStringList path(QMap<QString, Token> tokens, Profile *profile, QString folder = "", int counter = 0, PathFlags flags = Default, const QDateTime &downloadDate = {}) const;
 
 		/**
 		 * Check whether the filename is valid or not.
@@ -90,10 +91,11 @@ class Filename
 		int needExactTags(Site *site, QSettings *settings, const QString &api = "") const;
 
 		QList<QMap<QString, Token>> expandTokens(const QMap<QString, Token> &tokens, QSettings *settings) const;
+		static void addDateFallbacks(QMap<QString, Token> &tokens, const QDateTime &downloadDate);
 		int needExactTags(const QStringList &forcedTokens = {}, const QStringList &customTokens = {}) const;
 
 	protected:
-		static QList<Token> getReplace(const QString &key, const Token &token, QSettings *settings);
+		static QList<Token> getReplace(const QString &tokenName, const Token &token, QSettings *settings);
 		static bool returnError(const QString &msg, QString *error);
 
 	private:
