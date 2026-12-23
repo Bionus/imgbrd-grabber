@@ -54,8 +54,9 @@ ImagePreview::ImagePreview(QSharedPointer<Image> image, QWidget *container, Prof
 
 ImagePreview::~ImagePreview()
 {
-	m_reply->deleteLater();
-	m_reply = nullptr;
+	if (m_reply) {
+		m_reply->deleteLater();
+	}
 
 	// We don't own the button, but it will likely be deleted soon as well
 	m_bouton = nullptr;
@@ -103,7 +104,7 @@ void ImagePreview::load()
 void ImagePreview::abort()
 {
 	m_aborted = true;
-	if (m_reply->isRunning()) {
+	if (m_reply && m_reply->isRunning()) {
 		m_reply->abort();
 	}
 }
