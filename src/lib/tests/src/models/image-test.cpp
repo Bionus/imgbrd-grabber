@@ -263,6 +263,27 @@ TEST_CASE("Image")
 		img->loadDetails();
 		REQUIRE(spy.count() == 1);
 	}
+	SECTION("Changing the API while frame timings load does not use a stale endpoint")
+	{
+		settings->setValue("Save/ConvertUgoira", true);
+		settings->setValue("source_1", "json");
+		site->loadConfig();
+		details["ext"] = "zip";
+		details["file_url"] = "https://test.com/img/animation.zip";
+		img = ImageFactory::build(site, details, profile);
+		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+		img->loadUgoiraDetails();
+		REQUIRE(spy.isEmpty());
+		settings->setValue("source_1", "xml");
+		site->loadConfig();
+		REQUIRE(site->apiEndpoint("ugoira_details") == nullptr);
+		REQUIRE(spy.wait());
+		REQUIRE(spy.takeFirst().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Error);
+		img->loadUgoiraDetails();
+		REQUIRE(spy.size() == 1);
+		REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Ok);
+	}
+
 	SECTION("Retry ugoira metadata after loading the post")
 	{
 		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
