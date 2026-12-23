@@ -518,7 +518,7 @@ jobs:
           QTDIR: ${{ env.QT_ROOT_DIR }}
           QT_PLUGIN_PATH: ${{ env.QT_ROOT_DIR }}\plugins
 
-      - name: Test WebEngine verification
+      - name: Test WebEngine
         if: env.IS_NIGHTLY == 'true'
         shell: cmd
         working-directory: src/lib
