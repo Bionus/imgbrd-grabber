@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <stdexcept>
 #include "functions.h"
+#include "utils/logging.h"
 
 
 void Logger::initialize()
@@ -77,6 +78,16 @@ void Logger::setConsoleOutputLevel(LogLevel level)
 void Logger::setExitOnError(bool val)
 {
 	m_exitOnError = val;
+}
+
+void Logger::setAnonymizeLogs(bool enabled)
+{
+	m_anonymizeLogs = enabled;
+}
+
+QString Logger::logMessage(const QString &message) const
+{
+	return m_anonymizeLogs ? redactCredentials(message) : message;
 }
 
 
@@ -162,12 +173,13 @@ void Logger::log(const QString &message, LogLevel level)
 	const QString timeStr = time.toString(timeFormat);
 
 	// Write ASCII log to file
-	const QString strippedMsg("[" + timeStr + "][" + levelStr + "] " + stripTags(message));
+	const QString text = logMessage(message);
+	const QString strippedMsg("[" + timeStr + "][" + levelStr + "] " + stripTags(text));
 	m_logFile.write((strippedMsg + "\n").toUtf8());
 	m_logFile.flush();
 
 	// Emit colored HTML log
-	const QString msg("[" + timeStr + "][" + levelStr + "] " + message);
+	const QString msg("[" + timeStr + "][" + levelStr + "] " + text);
 	emit newLog(msg);
 
 	// Print the message to the console
@@ -180,7 +192,7 @@ void Logger::log(const QString &message, LogLevel level)
 	}
 
 	if (m_exitOnError && level == Logger::LogLevel::Error) {
-		throw std::runtime_error(message.toStdString());
+		throw std::runtime_error(text.toStdString());
 	}
 }
 
@@ -191,7 +203,7 @@ void Logger::logCommand(const QString &l)
 		m_fCommandsLog.open(QFile::Append | QFile::Text | QFile::Truncate);
 	}
 
-	m_fCommandsLog.write(QString(l + "\r\n").toUtf8());
+	m_fCommandsLog.write((logMessage(l) + "\r\n").toUtf8());
 	m_fCommandsLog.flush();
 }
 
@@ -202,7 +214,7 @@ void Logger::logCommandSql(const QString &l)
 		m_fCommandsSqlLog.open(QFile::Append | QFile::Text | QFile::Truncate);
 	}
 
-	m_fCommandsSqlLog.write(QString(l + "\r\n").toUtf8());
+	m_fCommandsSqlLog.write((logMessage(l) + "\r\n").toUtf8());
 	m_fCommandsSqlLog.flush();
 }
 

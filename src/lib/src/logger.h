@@ -6,6 +6,7 @@
 
 #include <QFile>
 #include <QObject>
+#include <atomic>
 
 #define MAX_LOG_FILES 20
 
@@ -41,6 +42,7 @@ class Logger : public QObject
 
 		void initialize();
 		void setExitOnError(bool val);
+		void setAnonymizeLogs(bool enabled);
 		void setLogFile(const QString &path);
 		void setLogLevel(LogLevel level);
 		void setConsoleOutputLevel(LogLevel level);
@@ -58,11 +60,14 @@ class Logger : public QObject
 
 	private:
 		Logger() = default;
+		QString logMessage(const QString &message) const;
+
 		QString m_logDirectory;
 		QFile m_logFile, m_fCommandsLog, m_fCommandsSqlLog;
 		LogLevel m_level = LogLevel::Info;
 		LogLevel m_consoleOutputLevel = LogLevel::Error;
 		bool m_exitOnError = false;
+		std::atomic_bool m_anonymizeLogs { false };
 };
 
 
