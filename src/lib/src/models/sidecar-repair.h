@@ -2,6 +2,7 @@
 #define SIDECAR_REPAIR_H
 
 #include <QList>
+#include <QMap>
 #include <QMultiHash>
 #include <QPromise>
 #include <QStringList>
@@ -32,6 +33,9 @@ struct MissingSidecar
 };
 
 bool hasSharedSidecar(const QString &path, const QStringList &extensions);
+
+// Check the selected files in sidecar path order so each directory is listed once.
+void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap<QString, MissingSidecar> &candidates, bool omitExtension);
 
 // A successful scan returns one list, possibly empty. An inaccessible folder produces no result.
 void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension);

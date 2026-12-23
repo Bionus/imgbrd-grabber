@@ -8,12 +8,10 @@
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QSharedPointer>
 #include <QTemporaryDir>
-#include <QTemporaryFile>
 #include <QTimer>
 #include <utility>
 #include "commands/commands.h"
@@ -36,12 +34,12 @@
 #include "models/profile.h"
 #include "models/sidecar-repair.h"
 #include "models/site.h"
+#include "models/staged-metadata.h"
 #include "network/network-reply.h"
 #include "tags/tag.h"
 #include "tags/tag-database.h"
 #include "tags/tag-stylist.h"
 #include "tags/tag-type.h"
-#include "utils/file-utils.h"
 #include "utils/size-utils.h"
 #ifdef WIN_FILE_PROPS
 	#include "windows-file-property.h"
@@ -1181,24 +1179,12 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		return false;
 	}
 
-	QSaveFile mediaOutput(target);
-	QSaveFile sidecarOutput(sidecar);
-	QTemporaryFile newSidecar;
-	const auto failed = [&](const QString &source, const QString &destination) {
-		dir.setAutoRemove(false);
-		log(QStringLiteral("Could not update `%1`. The working copy is at `%2`").arg(destination, source), Logger::Error);
+	StagedMetadata output(dir);
+	if (changedMedia && !output.prepareMedia(workPath, target)) {
 		return false;
-	};
-	if (changedMedia && !prepareFileReplacement(workPath, mediaOutput)) {
-		return failed(workPath, target);
 	}
-	if (changedSidecar) {
-		const bool prepared = sidecarExisted
-			? !QFileInfo(sidecar).isSymbolicLink() && prepareFileReplacement(workSidecar, sidecarOutput)
-			: prepareNewFile(workSidecar, sidecar, newSidecar);
-		if (!prepared) {
-			return failed(workSidecar, sidecar);
-		}
+	if (changedSidecar && !output.prepareSidecar(workSidecar, sidecar, sidecarExisted)) {
+		return false;
 	}
 
 	// Another program may have edited either file while the copies were in transit.
@@ -1207,19 +1193,7 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		return false;
 	}
 
-	if (changedMedia) {
-		if (!mediaOutput.commit()) {
-			return failed(workPath, target);
-		}
-		mediaReplaced = true;
-	}
-	if (changedSidecar) {
-		const bool saved = sidecarExisted ? sidecarOutput.commit() : commitNewFile(newSidecar, sidecar);
-		if (!saved) {
-			return failed(workSidecar, sidecar);
-		}
-	}
-	return written;
+	return output.commit(mediaReplaced) && written;
 }
 
 /**

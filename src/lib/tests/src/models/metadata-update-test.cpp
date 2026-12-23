@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,8 +14,77 @@
 #include "models/metadata-database/metadata-database.h"
 #include "models/profile.h"
 #include "models/site.h"
+#include "models/staged-metadata.h"
 #include "source-helpers.h"
 #include "tags/tag.h"
+#include "utils/file-utils.h"
+
+
+TEST_CASE("A failed metadata commit retains the working copies and reports which file changed")
+{
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	const QString media = dir.filePath("image.png");
+	const QString sidecar = media + ".xmp";
+	REQUIRE(writeFile(media, "original"));
+	enum class Target
+	{
+		Media,
+		ExistingSidecar,
+		NewSidecar,
+	};
+	const auto blocked = GENERATE(Target::Media, Target::ExistingSidecar, Target::NewSidecar);
+	CAPTURE(blocked);
+	const bool replace = blocked != Target::NewSidecar;
+	if (replace) {
+		REQUIRE(writeFile(sidecar, "original XMP"));
+	}
+
+	QString workPath;
+	{
+		QTemporaryDir work(dir.filePath("metadata-XXXXXX"));
+		REQUIRE(work.isValid());
+		workPath = work.path();
+		REQUIRE(writeFile(work.filePath("image.png"), "updated media"));
+		REQUIRE(writeFile(work.filePath("image.png.xmp"), "updated XMP"));
+		StagedMetadata output(work);
+		REQUIRE(output.prepareMedia(work.filePath("image.png"), media));
+		REQUIRE(output.prepareSidecar(work.filePath("image.png.xmp"), sidecar, replace));
+
+		// Simulate a competing writer after the final check, before either rename.
+		const QString target = blocked == Target::Media ? media : sidecar;
+		if (replace) {
+			REQUIRE(QFile::rename(target, target + ".old"));
+			REQUIRE(QDir().mkdir(target));
+		} else {
+			REQUIRE(writeFile(sidecar, "other XMP"));
+		}
+		bool mediaReplaced = false;
+		REQUIRE_FALSE(output.commit(mediaReplaced));
+		REQUIRE(mediaReplaced == (blocked != Target::Media));
+		if (replace) {
+			REQUIRE(QFileInfo(target).isDir());
+		}
+	}
+	const auto contents = [](const QString &path) {
+		QFile file(path);
+		REQUIRE(file.open(QIODevice::ReadOnly));
+		return file.readAll();
+	};
+	REQUIRE(contents(workPath + "/image.png") == "updated media");
+	REQUIRE(contents(workPath + "/image.png.xmp") == "updated XMP");
+	if (blocked == Target::Media) {
+		REQUIRE(contents(media + ".old") == "original");
+		REQUIRE(contents(sidecar) == "original XMP");
+	} else {
+		REQUIRE(contents(media) == "updated media");
+		if (replace) {
+			REQUIRE(contents(sidecar + ".old") == "original XMP");
+		} else {
+			REQUIRE(contents(sidecar) == "other XMP");
+		}
+	}
+}
 
 
 TEST_CASE("Metadata updates protect the original file and its sidecar")
@@ -121,7 +191,7 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 	}
 
 	#ifdef Q_OS_UNIX
-		SECTION("Staging rejects incomplete writes and concurrent edits")
+		SECTION("Metadata writes that modify files during processing")
 		{
 			const auto path = qgetenv("PATH");
 			const auto restore = qScopeGuard([path]() { qputenv("PATH", path); });
@@ -142,6 +212,22 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 			REQUIRE(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 			REQUIRE(qputenv("PATH", dir.path().toUtf8() + ":" + path));
 		};
+
+			SECTION("An embedded metadata write on a new download preserves its source date")
+			{
+				const QString download = dir.filePath("new.png");
+				REQUIRE(QFile::copy(file, download));
+				const auto date = QDateTime::currentDateTimeUtc().addDays(-10);
+				auto dated = details;
+				dated["date"] = date.toString(Qt::ISODate);
+				const auto post = ImageFactory::build(site, dated, profile.data());
+				settings->setValue("Save/fileDate", "source");
+				settings->setValue("Save/MetadataExiftoolSidecar", "no");
+				install("printf XMP >> \"$output\"");
+				REQUIRE(post->postSave(download, Image::Size::Full, Image::SaveResult::Saved, false, false, 1).metadataWritten);
+				REQUIRE(QFileInfo(download).size() == QFileInfo(file).size() + 3);
+				REQUIRE(QFileInfo(download).lastModified().toSecsSinceEpoch() == date.toSecsSinceEpoch());
+			}
 
 			SECTION("No sidecar was written")
 			{
