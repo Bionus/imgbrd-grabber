@@ -139,6 +139,13 @@ jobs:
           QT_QPA_PLATFORM=offscreen ../../build/gui/tests/gui-tests
           QT_QPA_PLATFORM=offscreen ../../build/crash-reporter/tests/crash-reporter-tests
 
+      - name: Test theme migration at startup
+        run: |
+          cd "$(mktemp -d)"
+          printf '[General]\ntheme=QDarkStyleSheet\n' > settings.ini
+          QT_QPA_PLATFORM=offscreen "$GITHUB_WORKSPACE/build/gui/Grabber" --cli source list
+          grep -Fx 'theme=OldDark' settings.ini
+
       - name: Test sites
         working-directory: src/sites
         run: |
