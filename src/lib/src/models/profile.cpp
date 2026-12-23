@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaMethod>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -500,6 +501,11 @@ void Profile::addSource(Source *source)
 	for (const QString &site : source->getSites()) {
 		m_sites.insert(site, new Site(site, source, this));
 	}
+}
+
+bool Profile::canShowWebChallenge() const
+{
+	return isSignalConnected(QMetaMethod::fromSignal(&Profile::webChallengeRequested));
 }
 
 void Profile::addSite(Site *site)

@@ -2,7 +2,9 @@
 #define WEBVIEW_WINDOW_H
 
 #include <QDialog>
+#include <QPointer>
 #include <QTimer>
+#include <QUrl>
 
 
 namespace Ui
@@ -20,13 +22,14 @@ class WebViewWindow : public QDialog
 
 	public:
 		/**
-		 * A window used to try to load the site's homepage in a web view.
+		 * Load the site's homepage or a verification page in a web view.
 		 * Will also update the cookies so that they can be used in future "raw" API requests.
 		 *
 		 * @param site The site to try to load
 		 * @param parent The parent widget
+		 * @param challengeUrl Sanitized URL for a pending verification, or empty for browsing
 		 */
-		explicit WebViewWindow(Site *site, QWidget *parent = nullptr);
+		explicit WebViewWindow(Site *site, QWidget *parent = nullptr, const QUrl &challengeUrl = {});
 
 		/**
 		 * A special constructor that will cause the window to close once any of the given cookies is saved.
@@ -51,8 +54,10 @@ class WebViewWindow : public QDialog
 		void cookieFound(const QString &cookieName);
 
 	private:
+		void setupChallenge(const QUrl &url);
 		Ui::WebViewWindow *ui;
-		Site *m_site;
+		QPointer<Site> m_site;
+		bool m_sawChallenge = false;
 		QTimer m_saveCookies;
 		QStringList m_cookies;
 };

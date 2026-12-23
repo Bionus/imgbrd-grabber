@@ -44,6 +44,9 @@
 #include "monitoring/monitoring-center.h"
 #include "network/network-reply.h"
 #include "settings/options-window.h"
+#if defined(USE_WEBENGINE)
+	#include "sources/webview-window.h"
+#endif
 #include "tabs/downloads-tab.h"
 #include "tabs/favorites-tab.h"
 #include "tabs/gallery-tab.h"
@@ -84,6 +87,13 @@ void MainWindow::init(const QStringList &args, const QMap<QString, QString> &par
 	QApplication::instance()->setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 	ui->setupUi(this);
+
+	#if defined(USE_WEBENGINE)
+		connect(m_profile, &Profile::webChallengeRequested, this, [this](Site *site, const QUrl &url) {
+			auto *window = new WebViewWindow(site, this, url);
+			window->show();
+		});
+	#endif
 
 	if (m_settings->value("Log/show", true).toBool()) {
 		m_logTab = new LogTab(this);

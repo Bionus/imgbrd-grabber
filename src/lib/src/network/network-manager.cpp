@@ -102,7 +102,16 @@ void NetworkManager::next()
 	QPointer<NetworkReply> reply = pair.second;
 
 	if (!reply.isNull() && reply->isRunning()) {
-		connect(reply, &NetworkReply::finished, this, &NetworkManager::next);
+		const auto finished = connect(reply, &NetworkReply::finished, this, &NetworkManager::next);
+		// Waiting for the user must not occupy a transfer slot. A retry rejoins
+		// the queue and gets its own completion connection when it starts.
+		connect(reply, &NetworkReply::verificationPending, this, [this, finished]() {
+			disconnect(finished);
+			next();
+		}, Qt::SingleShotConnection);
+		connect(reply, &NetworkReply::retryRequested, this, [this, type, reply]() {
+			append(reply, type);
+		}, Qt::SingleShotConnection);
 		m_throttlingManager.start(type, reply);
 	} else {
 		next();

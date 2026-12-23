@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include "history/history.h"
 #include "models/favorite.h"
 #include "models/filtering/blacklist.h"
@@ -76,6 +77,7 @@ class Profile : public QObject
 		void addSource(Source *source);
 		void addSite(Site *site);
 		void removeSite(Site *site);
+		bool canShowWebChallenge() const;
 
 		// Blacklist management
 		void setBlacklistedTags(const Blacklist &blacklist);
@@ -117,6 +119,7 @@ class Profile : public QObject
 		void ignoredChanged();
 		void sitesChanged();
 		void siteDeleted(Site *site);
+		void webChallengeRequested(Site *site, const QUrl &url);
 		void blacklistChanged();
 		void sourceRegistriesChanged();
 
