@@ -2,6 +2,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include "custom-network-access-manager.h"
+#include "models/image.h"
+#include "models/image-factory.h"
 #include "models/page.h"
 #include "models/page-api.h"
 #include "models/profile.h"
@@ -10,6 +12,32 @@
 #include "tags/tag.h"
 #include "catch.h"
 #include "source-helpers.h"
+
+
+TEST_CASE("A complete gallery response supplies the missing count and ends pagination")
+{
+	setupSource("E-Hentai");
+	setupSite("E-Hentai", "e-hentai.org");
+	const QScopedPointer<Profile> profile(makeProfile());
+	Site *site = profile->getSites().value("e-hentai.org");
+	REQUIRE(site != nullptr);
+	REQUIRE_FALSE(site->getApis().isEmpty());
+	const auto gallery = ImageFactory::build(site, { { "type", "gallery" }, { "id", "123" }, { "md5", "123/key" } }, profile.data());
+	REQUIRE(gallery->counter() == "?");
+
+	Page page(profile.data(), site, { site }, gallery);
+	PageApi api(&page, profile.data(), site, site->getApis().first(), gallery);
+	// Match the gallery fixture by URL, independent of other requests made by the site.
+	REQUIRE(api.url().toString() == "https://e-hentai.org/g/123/key/?p=0");
+	QSignalSpy spy(&api, &PageApi::finishedLoading);
+	api.load();
+	REQUIRE(spy.wait());
+	REQUIRE(api.errors().isEmpty());
+	REQUIRE(api.images().count() == 1);
+	REQUIRE(gallery->counter() == "1");
+	REQUIRE(api.isPageCountSure());
+	REQUIRE(api.pagesCount(false) == 1);
+}
 
 
 TEST_CASE("PageApi")
