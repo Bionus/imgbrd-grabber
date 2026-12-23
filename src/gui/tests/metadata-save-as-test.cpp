@@ -41,8 +41,6 @@ TEST_CASE("Save As from the preview and viewer")
 	settings->setValue("source_1", "json");
 	settings->setValue("tempPathOverride", directory.path());
 	settings->setValue("Viewer/lastDir", directory.path());
-	settings->setValue("Save/path", directory.path());
-	settings->setValue("Save/filename", "%id%.%ext%");
 	settings->setValue("Save/MetadataDatabase", true);
 	site->loadConfig();
 	const QString fixture = "tests/resources/image_1x1.png";
@@ -55,6 +53,9 @@ TEST_CASE("Save As from the preview and viewer")
 
 	MainWindow window(profile.data());
 	window.init({}, {});
+	// The settings dock restores the active save path and filename during init.
+	settings->setValue("Save/path", directory.path());
+	settings->setValue("Save/filename", "%id%.%ext%");
 	const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
 	QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 	const auto restore = qScopeGuard([&]() { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled); });
@@ -191,6 +192,8 @@ TEST_CASE("Save As from the preview and viewer")
 		QSignalSpy finished(&queue, &DownloadQueue::finished);
 		CustomNetworkAccessManager::NextFiles.enqueue(fixture);
 		REQUIRE(QMetaObject::invokeMethod(&preview, "contextSaveImageAs"));
+		// Only the MD5 format needs a download before opening the dialog.
+		REQUIRE(suggested.isEmpty() == temporary);
 		if (finished.isEmpty()) {
 			REQUIRE(finished.wait(5000));
 		}

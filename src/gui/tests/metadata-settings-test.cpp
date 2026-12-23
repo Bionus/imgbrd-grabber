@@ -89,11 +89,14 @@ TEST_CASE("Repair missing sidecars from the main window")
 	REQUIRE(directory.isValid());
 	auto *settings = profile->getSettings();
 	settings->setValue("start", "none");
-	settings->setValue("Save/path", directory.path());
 	settings->setValue("tempPathOverride", directory.path());
 	MainWindow window(profile.data());
 	window.init({}, {});
+	settings->setValue("Save/path", directory.path());
 
+	const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+	QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+	const auto restoreDialogs = qScopeGuard([&]() { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled); });
 	QStringList messages;
 	bool chooseFolder = true;
 	bool cancelScan = false;
@@ -142,7 +145,6 @@ TEST_CASE("Repair missing sidecars from the main window")
 	{
 		window.repairMissingSidecars();
 		REQUIRE(messages.join("\n").contains("Only sidecar"));
-		return;
 	}
 
 	settings->setValue("Save/MetadataDatabase", true);
@@ -159,124 +161,126 @@ TEST_CASE("Repair missing sidecars from the main window")
 		window.repairMissingSidecars();
 		REQUIRE(sawFolder);
 		REQUIRE(messages.isEmpty());
-		return;
 	}
 
 	SECTION("Require files and metadata")
 	{
 		window.repairMissingSidecars();
 		REQUIRE(messages.join("\n").contains("Repair requires saved metadata"));
-		return;
 	}
 
-	MetadataDatabaseEntry entry;
-	entry.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
-	entry.website = "danbooru.donmai.us";
-	entry.id = "123";
-	entry.allTags = QStringList { "firsttag" };
-	REQUIRE(profile->metadataDatabase()->save(entry));
-	const QString file = directory.filePath("first.png");
-	REQUIRE(QFile::copy("tests/resources/image_1x1.png", file));
-	profile->addMd5(entry.md5, QDir::toNativeSeparators(file));
-	const QString sidecar = Exiftool::sidecarPath(file, false);
-
-	SECTION("Report an unreadable MD5 path column")
+	SECTION("Scan a folder with a registered image and saved metadata")
 	{
-		QSqlQuery query(QSqlDatabase::database("MD5 database - tests/resources/md5s.sqlite"));
-		REQUIRE(query.exec("ALTER TABLE md5s RENAME COLUMN path TO unavailable"));
-		window.repairMissingSidecars();
-		REQUIRE(messages.join("\n").contains("Could not read the MD5 list"));
-	}
-
-	SECTION("Cancel scanning before any repairs are offered")
-	{
-		cancelScan = true;
-		window.repairMissingSidecars();
-		REQUIRE(sawFolder);
-		REQUIRE(messages.isEmpty());
-		REQUIRE_FALSE(QFile::exists(sidecar));
-	}
-
-	SECTION("Explain inaccessible folders")
-	{
-		settings->setValue("Save/path", directory.filePath("missing"));
-		window.repairMissingSidecars();
-		REQUIRE(messages.join("\n").contains("Could not access"));
-	}
-
-	SECTION("Leave existing sidecars alone")
-	{
-		REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
-		window.repairMissingSidecars();
-		REQUIRE(messages.join("\n").contains("No missing sidecars"));
-	}
-
-	#ifdef Q_OS_UNIX
-		SECTION("Report a missing Exiftool before asking for confirmation")
-		{
-			const QByteArray path = qgetenv("PATH");
-			const auto restore = qScopeGuard([&]() { qputenv("PATH", path); });
-			REQUIRE(qputenv("PATH", directory.path().toUtf8()));
-			window.repairMissingSidecars();
-			REQUIRE(messages.join("\n").contains("Could not start Exiftool"));
-		}
-	#endif
-
-	SECTION("Only repair files after confirmation and report skipped entries")
-	{
-		if (Exiftool::version().isEmpty()) {
-			SKIP("Exiftool is not installed");
-		}
-		const QString other = directory.filePath("other.png");
-		REQUIRE(QFile::copy(file, other));
-		entry.website = "removed.example";
-		entry.md5 = "6533cf0248229ac131607dcef46a74dd";
+		MetadataDatabaseEntry entry;
+		entry.md5 = "1bc29b36f623ba82aaf6724fd3b16718";
+		entry.website = "danbooru.donmai.us";
+		entry.id = "123";
+		entry.allTags = QStringList { "firsttag" };
 		REQUIRE(profile->metadataDatabase()->save(entry));
-		profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
-		confirm = false;
-		window.repairMissingSidecars();
-		REQUIRE(messages.join("\n").contains("Create them"));
-		REQUIRE_FALSE(QFile::exists(sidecar));
+		const QString file = directory.filePath("first.png");
+		REQUIRE(QFile::copy("tests/resources/image_1x1.png", file));
+		profile->addMd5(entry.md5, QDir::toNativeSeparators(file));
+		const QString sidecar = Exiftool::sidecarPath(file, false);
 
-		confirm = true;
-		window.repairMissingSidecars();
-		REQUIRE(QFile::exists(sidecar));
-		REQUIRE_FALSE(QFile::exists(Exiftool::sidecarPath(other, false)));
-		REQUIRE(messages.last() == "Repaired: 1\nSkipped: 1\nFailed: 0");
-	}
-
-	SECTION("Cancel after one repair and leave the remaining files untouched")
-	{
-		if (Exiftool::version().isEmpty()) {
-			SKIP("Exiftool is not installed");
+		SECTION("Report an unreadable MD5 path column")
+		{
+			QSqlQuery query(QSqlDatabase::database("MD5 database - tests/resources/md5s.sqlite"));
+			REQUIRE(query.exec("ALTER TABLE md5s RENAME COLUMN path TO unavailable"));
+			window.repairMissingSidecars();
+			REQUIRE(messages.join("\n").contains("Could not read the MD5 list"));
 		}
-		const QString other = directory.filePath("second.png");
-		REQUIRE(QFile::copy(file, other));
-		profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
-		QObject::connect(&Logger::getInstance(), &Logger::newLog, &window, [&window](const QString &message) {
-			if (message.contains("Repaired missing sidecar file")) {
-				for (auto *progress : window.findChildren<QProgressDialog*>()) {
-					if (progress->labelText().contains("Creating missing XMP files")) {
-						progress->cancel();
+
+		SECTION("Cancel scanning before any repairs are offered")
+		{
+			cancelScan = true;
+			window.repairMissingSidecars();
+			REQUIRE(sawFolder);
+			REQUIRE(messages.isEmpty());
+			REQUIRE_FALSE(QFile::exists(sidecar));
+		}
+
+		SECTION("Explain inaccessible folders")
+		{
+			settings->setValue("Save/path", directory.filePath("missing"));
+			window.repairMissingSidecars();
+			REQUIRE(messages.join("\n").contains("Could not access"));
+		}
+
+		SECTION("Leave existing sidecars alone")
+		{
+			REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
+			window.repairMissingSidecars();
+			REQUIRE(messages.join("\n").contains("No missing sidecars"));
+		}
+
+		#ifdef Q_OS_UNIX
+			SECTION("Report a missing Exiftool before asking for confirmation")
+			{
+				const QByteArray path = qgetenv("PATH");
+				const auto restore = qScopeGuard([&]() { qputenv("PATH", path); });
+				REQUIRE(qputenv("PATH", directory.path().toUtf8()));
+				window.repairMissingSidecars();
+				REQUIRE(messages.join("\n").contains("Could not start Exiftool"));
+			}
+		#endif
+
+		SECTION("Only repair files after confirmation and report skipped entries")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			const QString other = directory.filePath("other.png");
+			REQUIRE(QFile::copy(file, other));
+			entry.website = "removed.example";
+			entry.md5 = "6533cf0248229ac131607dcef46a74dd";
+			REQUIRE(profile->metadataDatabase()->save(entry));
+			profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+			confirm = false;
+			window.repairMissingSidecars();
+			REQUIRE(messages.join("\n").contains("Create them"));
+			REQUIRE_FALSE(QFile::exists(sidecar));
+
+			confirm = true;
+			window.repairMissingSidecars();
+			REQUIRE(QFile::exists(sidecar));
+			REQUIRE_FALSE(QFile::exists(Exiftool::sidecarPath(other, false)));
+			REQUIRE_FALSE(messages.isEmpty());
+			REQUIRE(messages.last() == "Repaired: 1\nSkipped: 1\nFailed: 0");
+		}
+
+		SECTION("Cancel after one repair and leave the remaining files untouched")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			const QString other = directory.filePath("second.png");
+			REQUIRE(QFile::copy(file, other));
+			profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+			QObject::connect(&Logger::getInstance(), &Logger::newLog, &window, [&window](const QString &message) {
+				if (message.contains("Repaired missing sidecar file")) {
+					for (auto *progress : window.findChildren<QProgressDialog*>()) {
+						if (progress->labelText().contains("Creating missing XMP files")) {
+							progress->cancel();
+						}
 					}
 				}
-			}
-		});
-		window.repairMissingSidecars();
-		REQUIRE(QFile::exists(sidecar) != QFile::exists(Exiftool::sidecarPath(other, false)));
-		REQUIRE_FALSE(messages.isEmpty());
-		REQUIRE(messages.last().startsWith("Repair canceled.\nRepaired: 1"));
-	}
-
-	SECTION("Report failures when the staging location stops being a directory")
-	{
-		if (Exiftool::version().isEmpty()) {
-			SKIP("Exiftool is not installed");
+			});
+			window.repairMissingSidecars();
+			REQUIRE(QFile::exists(sidecar) != QFile::exists(Exiftool::sidecarPath(other, false)));
+			REQUIRE_FALSE(messages.isEmpty());
+			REQUIRE(messages.last().startsWith("Repair canceled.\nRepaired: 1"));
 		}
-		settings->setValue("tempPathOverride", file);
-		window.repairMissingSidecars();
-		REQUIRE_FALSE(QFile::exists(sidecar));
-		REQUIRE_FALSE(messages.isEmpty());
-		REQUIRE(messages.last() == "Repaired: 0\nSkipped: 0\nFailed: 1");
+
+		SECTION("Report failures when the staging location stops being a directory")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			settings->setValue("tempPathOverride", file);
+			window.repairMissingSidecars();
+			REQUIRE_FALSE(QFile::exists(sidecar));
+			REQUIRE_FALSE(messages.isEmpty());
+			REQUIRE(messages.last() == "Repaired: 0\nSkipped: 0\nFailed: 1");
+		}
 	}
 }
