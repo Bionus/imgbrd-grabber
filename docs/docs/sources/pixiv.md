@@ -29,8 +29,10 @@ The date format is `YYYY-MM-DD`.
 
 ### Login
 
-Pixiv removed username/password authentication.
-As such, you need to use OAuth access and refresh tokens directly.
+1. Open **Sources**, click **Options** next to Pixiv, and select **Login**.
+2. Click **Sign in with Pixiv**. Complete the login and any verification prompts in Grabber's browser.
+3. When the browser closes and Grabber shows **Success!**, click **Confirm**.
 
-Here's a useful Python script that allows you to do exactly that:  
-<https://gist.github.com/upbit/6edda27cb1644e94183291109b8a5fde>
+Grabber saves the access and refresh tokens for future searches. You can close the browser to cancel or sign in again to switch accounts.
+
+The sign-in button requires a desktop build with Qt WebEngine. If the button is missing, choose **OAuth 2 (refresh token)**, enter your refresh token, and click **Test**.
