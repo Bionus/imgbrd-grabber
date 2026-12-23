@@ -52,6 +52,10 @@ class ImageDownloader : public QObject
 		void success();
 
 	private:
+		bool needsUgoiraConversion(const QString &path) const;
+		void processExistingFiles(QList<ImageSaveResult> &results);
+		ImageSaveResult retryUgoiraConversion(const QString &path);
+
 		Profile *m_profile;
 		Blacklist *m_blacklist = nullptr;
 		QSharedPointer<Image> m_image;
