@@ -68,7 +68,7 @@ QTextEdit {
      <item>
       <widget class="QPushButton" name="buttonClear">
        <property name="text">
-        <string>Clear log file</string>
+        <string>Clear log tab</string>
        </property>
       </widget>
      </item>

@@ -41,6 +41,7 @@
 #include "settings/source-registry-window.h"
 #include "settings/token-settings-widget.h"
 #include "settings/web-service-window.h"
+#include "tabs/log-tab.h"
 #include "theme-loader.h"
 #include "viewer/viewer-window-buttons.h"
 
@@ -261,9 +262,10 @@ OptionsWindow::OptionsWindow(Profile *profile, ThemeLoader *themeLoader, QWidget
 	ui->checkMetadataExiftoolSidecarNoExtension->setChecked(settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool());
 
 	// Log
-	settings->beginGroup("Log");
-		ui->checkShowLog->setChecked(settings->value("show", true).toBool());
-	settings->endGroup();
+	connect(ui->checkShowLog, &QCheckBox::toggled, ui->labelLogShownEntries, &QWidget::setEnabled);
+	connect(ui->checkShowLog, &QCheckBox::toggled, ui->spinLogShownEntries, &QWidget::setEnabled);
+	ui->checkShowLog->setChecked(settings->value("Log/show", true).toBool());
+	ui->spinLogShownEntries->setValue(LogTab::shownEntries(settings));
 
 	// Blacklist
 	ui->textBlacklist->setPlainText(profile->getBlacklist().toString());
@@ -1342,6 +1344,7 @@ void OptionsWindow::save()
 	// Log
 	settings->beginGroup("Log");
 		settings->setValue("show", ui->checkShowLog->isChecked());
+		settings->setValue("shownEntries", ui->spinLogShownEntries->value());
 	settings->endGroup();
 
 	// Blacklist
