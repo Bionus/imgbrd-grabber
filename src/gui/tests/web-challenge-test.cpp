@@ -12,10 +12,12 @@
 
 #if defined(USE_WEBENGINE)
 	#include <QNetworkCookie>
+	#include <QScopeGuard>
 	#include <QSignalSpy>
 	#include <QTcpServer>
 	#include <QTcpSocket>
 	#include <QWebEngineView>
+	#include "logger.h"
 	#include "network/persistent-cookie-jar.h"
 	#include "sources/webview-window.h"
 #endif
@@ -86,7 +88,8 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 			// Keep the challenge visible in the cookie case so navigation can't pass it.
 			if (verified || (!routeCleared && request.startsWith("GET /posts.xml "))) {
 				socket->write("\r\n<html><title>Local | Verification</title><div id='challenge-prompt'>"
-							  "<input id='challenge-checkbox'></div></html>");
+							  "<input id='challenge-checkbox'></div>"
+							  "<script>console.warn('test warning'); console.error('test error');</script></html>");
 			} else {
 				socket->write("\r\n<html>OK</html>");
 			}
@@ -96,13 +99,29 @@ TEST_CASE("Verification WebView waits for a new clearance cookie or a successful
 
 	const bool withCookie = GENERATE(true, false);
 	const QUrl route = url.resolved(QUrl("/posts.xml"));
-	QPointer<WebViewWindow> window = new WebViewWindow(&site, nullptr, route);
+	QWidget parent;
+	parent.setAttribute(Qt::WA_DontShowOnScreen);
+	parent.show();
+	const WId parentId = parent.winId();
+	auto &logger = Logger::getInstance();
+	const auto restore = qScopeGuard([&logger] { logger.setLogLevel(Logger::Info); });
+	logger.setLogLevel(Logger::Debug);
+	QSignalSpy logs(&logger, &Logger::newLog);
+	QPointer<WebViewWindow> window = new WebViewWindow(&site, &parent, route);
+	window->setAttribute(Qt::WA_DontShowOnScreen);
 	auto *view = window->findChild<QWebEngineView*>();
 	QSignalSpy loaded(view, &QWebEngineView::loadFinished);
 	QSignalSpy finished(window, &QDialog::finished);
 	window->show();
 	REQUIRE(loaded.wait(10000));
 	REQUIRE(loaded.last().first().toBool());
+	CHECK(parent.winId() == parentId);
+	QString messages;
+	for (const auto &entry : logs) {
+		messages += entry.first().toString() + '\n';
+	}
+	CHECK(messages.contains("[Debug] [Qt][js] test warning"));
+	CHECK(messages.contains("[Debug] [Qt][js] test error"));
 	REQUIRE(initialRequest.contains("cf_clearance=old"));
 	REQUIRE_FALSE(finished.wait(200));
 	if (withCookie) {
