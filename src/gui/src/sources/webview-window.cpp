@@ -5,18 +5,40 @@
 #include <utility>
 #include <ui_webview-window.h>
 #include "functions.h"
+#include "logger.h"
 #include "models/profile.h"
 #include "models/site.h"
 #include "network/persistent-cookie-jar.h"
+
+
+namespace
+{
+	class ChallengePage final : public QWebEnginePage
+	{
+		public:
+			using QWebEnginePage::QWebEnginePage;
+
+		protected:
+			void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString &message, int, const QString &) override
+			{
+				log(QStringLiteral("[Qt][js] ") + message, Logger::Debug);
+			}
+	};
+}
 
 
 WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeUrl)
 	: QDialog(parent), ui(new Ui::WebViewWindow), m_site(site)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
+	const bool challenge = !challengeUrl.isEmpty();
+	if (challenge) {
+		// Give WebEngine its own native window before it switches to accelerated
+		// rendering, or Qt can recreate the already visible main window.
+		create();
+	}
 	ui->setupUi(this);
 
-	const bool challenge = !challengeUrl.isEmpty();
 	const QUrl url = challenge ? challengeUrl : m_site->fixUrl("/");
 	connect(site, &QObject::destroyed, this, &QDialog::reject);
 
@@ -24,7 +46,7 @@ WebViewWindow::WebViewWindow(Site *site, QWidget *parent, const QUrl &challengeU
 	auto *profile = new QWebEngineProfile(this);
 	profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
 	profile->setHttpUserAgent(m_site->userAgent());
-	auto *page = new QWebEnginePage(profile, ui->webView);
+	auto *page = challenge ? new ChallengePage(profile, ui->webView) : new QWebEnginePage(profile, ui->webView);
 	ui->webView->setPage(page);
 
 	// Set the web view's cookies based on the site's cookie jar
