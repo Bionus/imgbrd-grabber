@@ -1,13 +1,19 @@
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QScopeGuard>
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#ifdef Q_OS_UNIX
+	#include <signal.h>
+	#include <sys/resource.h>
+#endif
 #include "catch.h"
 #include "downloader/image-downloader.h"
 #include "external/ffmpeg.h"
+#include "logger.h"
 #include "models/image.h"
 #include "models/image-factory.h"
 #include "models/profile.h"
@@ -44,6 +50,56 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 		REQUIRE(encoder.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 		REQUIRE(qputenv("PATH", dir.path().toUtf8() + ":" + qgetenv("PATH")));
 	}
+
+	// Make writes above 1 KiB fail with EFBIG without filling the disk.
+	// Restore both process settings before checking the result.
+	template <typename Operation>
+	static void withSmallFileLimit(Operation operation)
+	{
+		struct rlimit original;
+		REQUIRE(getrlimit(RLIMIT_FSIZE, &original) == 0);
+		struct sigaction previous;
+		struct sigaction ignore = {};
+		ignore.sa_handler = SIG_IGN;
+		sigemptyset(&ignore.sa_mask);
+		REQUIRE(sigaction(SIGXFSZ, &ignore, &previous) == 0);
+		const auto restoreSignal = qScopeGuard([previous]() { sigaction(SIGXFSZ, &previous, nullptr); });
+		auto limited = original;
+		limited.rlim_cur = 1024;
+		REQUIRE(setrlimit(RLIMIT_FSIZE, &limited) == 0);
+		const auto restoreLimit = qScopeGuard([original]() { setrlimit(RLIMIT_FSIZE, &original); });
+		operation();
+	}
+
+	TEST_CASE("An incomplete concat manifest keeps the ZIP and never starts the encoder")
+	{
+		QTemporaryDir dir;
+		REQUIRE(dir.isValid());
+		const auto path = qgetenv("PATH");
+		const auto restore = qScopeGuard([path]() { qputenv("PATH", path); });
+		installTestEncoder(dir, "printf converted > \"$last\"\n");
+		const QString zip = dir.filePath("animation.zip");
+		QHash<QString, QString> files;
+		QList<QPair<QString, int>> frames;
+		// Each extracted frame fits, but the list of all frames exceeds the limit.
+		for (int i = 0; i < 24; ++i) {
+			const QString name = QStringLiteral("frame-%1.png").arg(i);
+			const QString file = dir.filePath(name);
+			REQUIRE(QFile::copy("tests/resources/image_1x1.png", file));
+			files.insert(file, name);
+			frames.append(qMakePair(name, 60));
+		}
+		REQUIRE(createZip(zip, files));
+		QSignalSpy logs(&Logger::getInstance(), &Logger::newLog);
+		QString result;
+		withSmallFileLimit([&]() { result = FFmpeg::convertUgoira(zip, frames, "gif"); });
+		REQUIRE(result == zip);
+		REQUIRE(QFile::exists(zip));
+		REQUIRE_FALSE(QFile::exists(dir.filePath("ffmpeg.concat")));
+		REQUIRE_FALSE(logs.isEmpty());
+		REQUIRE(logs.last().first().toString().contains("Could not write temporary ffconcat file"));
+	}
+
 
 	TEST_CASE("Ugoira encoding uses the frame manifest and format-specific final duration")
 	{
@@ -118,7 +174,7 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 		settings->setValue("Save/ConvertUgoiraFormat", "gif");
 		settings->setValue("Save/ConvertUgoiraOverwrite", true);
 		settings->setValue("Save/ConvertUgoiraDeleteOriginal", true);
-		const QString mode = GENERATE(QString("new"), QString("replace"), QString("empty"), QString("blocked"), QString("failed"));
+		const QString mode = GENERATE(QString("new"), QString("replace"), QString("empty"), QString("blocked"), QString("failed"), QString("short write"));
 		CAPTURE(mode);
 		if (mode != "new") {
 			REQUIRE(QFile::copy("tests/resources/image_1x1.png", target));
@@ -131,11 +187,26 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 			output = ": > \"$last\"\n";
 		} else if (mode == "failed") {
 			output = "exit 1\n";
+		} else if (mode == "short write") {
+			// Supply a completed conversion larger than the file limit and Qt's write buffer.
+			settings->setValue("tempPathOverride", dir.path());
+			QFile encoded(dir.filePath("ffmpeg.output"));
+			REQUIRE(encoded.open(QIODevice::WriteOnly));
+			REQUIRE(encoded.write(QByteArray(65536, 'x')) == 65536);
+			output = "mv \"$0.output\" \"$last\"\n";
 		}
 		installTestEncoder(dir, output);
 		ImageDownloader downloader(profile.data(), image, QStringList { zip }, 1, true, false);
 		QSignalSpy saved(&downloader, &ImageDownloader::saved);
-		downloader.save();
+		if (mode == "short write") {
+			QSignalSpy logs(&Logger::getInstance(), &Logger::newLog);
+			withSmallFileLimit([&]() { downloader.save(); });
+			REQUIRE_FALSE(QFile::exists(dir.filePath("ffmpeg.output")));
+			REQUIRE_FALSE(logs.isEmpty());
+			REQUIRE(logs.last().first().toString().contains("Could not save converted ugoira"));
+		} else {
+			downloader.save();
+		}
 		REQUIRE(saved.size() == 1);
 		const auto results = saved.first().at(1).value<QList<ImageSaveResult>>();
 		REQUIRE(results.size() == 1);
@@ -148,7 +219,9 @@ TEST_CASE("Ugoira rejects incomplete or invalid frame information before encodin
 			REQUIRE(image->savePath() == target);
 			REQUIRE(file.readAll() == "converted");
 		} else {
-			REQUIRE(file.readAll().startsWith("\x89PNG"));
+			QFile previous("tests/resources/image_1x1.png");
+			REQUIRE(previous.open(QIODevice::ReadOnly));
+			REQUIRE(file.readAll() == previous.readAll());
 		}
 	}
 #endif
