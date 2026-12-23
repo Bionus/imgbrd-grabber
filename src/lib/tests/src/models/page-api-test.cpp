@@ -1,7 +1,6 @@
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSignalSpy>
-#include <QTemporaryFile>
 #include "custom-network-access-manager.h"
 #include "models/image.h"
 #include "models/image-factory.h"
@@ -26,15 +25,11 @@ TEST_CASE("A complete gallery response supplies the missing count and ends pagin
 	const auto gallery = ImageFactory::build(site, { { "type", "gallery" }, { "id", "123" }, { "md5", "123/key" } }, profile.data());
 	REQUIRE(gallery->counter() == "?");
 
-	QTemporaryFile response;
-	REQUIRE(response.open());
-	REQUIRE(response.write(R"(<table id="taglist"></table><p class="gpc">Showing 1 - 1 of 1 images</p>
-		<div class="gdtl"><a href="https://e-hentai.org/s/key/123-1"><img src="https://example.org/thumb.jpg"></a></div>)") > 0);
-	response.close();
 	Page page(profile.data(), site, { site }, gallery);
 	PageApi api(&page, profile.data(), site, site->getApis().first(), gallery);
+	// Match the gallery fixture by URL, independent of other requests made by the site.
+	REQUIRE(api.url().toString() == "https://e-hentai.org/g/123/key/?p=0");
 	QSignalSpy spy(&api, &PageApi::finishedLoading);
-	CustomNetworkAccessManager::NextFiles.enqueue(response.fileName());
 	api.load();
 	REQUIRE(spy.wait());
 	REQUIRE(api.errors().isEmpty());
