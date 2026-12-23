@@ -522,7 +522,10 @@ jobs:
         if: env.IS_NIGHTLY == 'true'
         shell: cmd
         working-directory: src/lib
-        run: ..\..\build\gui\tests\gui-tests.exe "[webengine]"
+        # QScintilla installs its runtime DLL in Qt's lib directory.
+        run: |
+          set "PATH=%QT_ROOT_DIR%\lib;%PATH%"
+          ..\..\build\gui\tests\gui-tests.exe "[webengine]"
         env:
           QT_PLUGIN_PATH: ${{ env.QT_ROOT_DIR }}\plugins
 
