@@ -140,8 +140,20 @@ TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
 		QPromise<QList<MissingSidecar>> promise;
 		promise.start();
 		auto future = promise.future();
-		future.cancel();
-		findMissingSidecars(promise, { { md5, path } }, dir.path(), {}, true);
+		SECTION("Before selecting candidates")
+		{
+			future.cancel();
+			findMissingSidecars(promise, { { md5, path } }, dir.path(), {}, true);
+		}
+
+		SECTION("After selecting candidates, before listing their directories")
+		{
+			const QMap<QString, MissingSidecar> candidates { { Exiftool::sidecarPath(path, true), { path, md5 } } };
+			future.cancel();
+			checkSidecarCandidates(promise, candidates, true);
+			REQUIRE(future.progressValue() == 0);
+		}
+
 		promise.finish();
 		REQUIRE(future.resultCount() == 0);
 	}

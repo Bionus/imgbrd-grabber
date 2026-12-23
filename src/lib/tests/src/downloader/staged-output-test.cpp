@@ -1,3 +1,4 @@
+#include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,9 +12,22 @@
 #include "downloader/image-downloader.h"
 #include "models/image.h"
 #include "models/image-factory.h"
+#include "models/metadata-database/metadata-database.h"
 #include "models/profile.h"
 #include "models/site.h"
 #include "source-helpers.h"
+
+
+#ifdef Q_OS_UNIX
+	static void installTestConverter(const QTemporaryDir &dir, const QByteArray &commands)
+	{
+		QFile converter(dir.filePath("magick"));
+		REQUIRE(converter.open(QIODevice::WriteOnly));
+		const QByteArray script = "#!/bin/sh\nset -e\n" + commands + "\n";
+		REQUIRE(converter.write(script) == script.size());
+		REQUIRE(converter.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+	}
+#endif
 
 
 TEST_CASE("Staged downloads handle competing files and partial failures")
@@ -35,6 +49,7 @@ TEST_CASE("Staged downloads handle competing files and partial failures")
 	const QString png = dest.filePath("first.png");
 	const QString fixture = "tests/resources/image_1x1.png";
 	const auto image = ImageFactory::build(site, { { "id", "7331" }, { "file_url", "https://example.org/first.jpg" } }, profile.data());
+	bool expectRecovery = false;
 	const auto save = [&](const QStringList &paths, bool force = false) {
 		ImageDownloader downloader(profile.data(), image, paths, 1, true, false, nullptr, false, force);
 		QSignalSpy spy(&downloader, &ImageDownloader::saved);
@@ -44,7 +59,7 @@ TEST_CASE("Staged downloads handle competing files and partial failures")
 			REQUIRE(spy.wait());
 		}
 		REQUIRE(CustomNetworkAccessManager::NextFiles.isEmpty());
-		REQUIRE(QDir(work.path()).isEmpty());
+		REQUIRE(QDir(work.path()).isEmpty() == !expectRecovery);
 		const auto results = spy.first().at(1).value<QList<ImageSaveResult>>();
 		REQUIRE(results.size() == paths.size());
 		return results;
@@ -105,22 +120,65 @@ TEST_CASE("Staged downloads handle competing files and partial failures")
 			REQUIRE(QFileInfo(second).symLinkTarget() == first);
 		}
 
-		SECTION("An existing directory blocks replacing a converted image")
+		SECTION("Publishing converted files handles missing output and failed replacements")
 		{
 			const auto path = qgetenv("PATH");
 			const auto restore = qScopeGuard([path]() { qputenv("PATH", path); });
-			QFile converter(dest.filePath("magick"));
-			REQUIRE(converter.open(QIODevice::WriteOnly));
-			converter.write("#!/bin/sh\ncp \"$1\" \"$2\"\n");
-			converter.close();
-			REQUIRE(converter.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 			REQUIRE(qputenv("PATH", dest.path().toUtf8() + ":" + path));
 			settings->setValue("Save/ImageConversion/JPG/to", "png");
 			settings->setValue("Save/ImageConversionOverwrite", true);
-			REQUIRE(QDir().mkdir(png));
-			const auto result = save({ first });
-			REQUIRE(result.first().result == Image::SaveResult::Error);
-			REQUIRE(QFileInfo(png).isDir());
+
+			SECTION("An existing directory blocks replacing a converted image")
+			{
+				installTestConverter(dest, "cp \"$1\" \"$2\"");
+				REQUIRE(QDir().mkdir(png));
+				const auto result = save({ first });
+				REQUIRE(result.first().result == Image::SaveResult::Error);
+				REQUIRE(QFileInfo(png).isDir());
+			}
+
+			SECTION("A missing main file leaves its sidecar unpublished")
+			{
+				installTestConverter(dest, "mv \"$1\" \"$1.xmp\"");
+				const auto result = save({ first });
+				REQUIRE(result.first().result == Image::SaveResult::Error);
+				REQUIRE_FALSE(QFile::exists(first + ".xmp"));
+			}
+
+			SECTION("Failed sidecars leave both images saved and their metadata eligible for retry")
+			{
+				settings->setValue("Save/MetadataDatabase", true);
+				settings->setValue("Save/MetadataUpdateExisting", true);
+				const QString xmp = png + ".xmp";
+				const bool blocked = GENERATE(true, false);
+				if (blocked) {
+					REQUIRE(QDir().mkdir(xmp));
+					installTestConverter(dest, "cp \"$1\" \"$2\"\necho metadata > \"$2.xmp\"");
+				} else {
+					// Removing the old XMP makes the staged link unreadable just before the copy.
+					REQUIRE(QFile::copy(fixture, xmp));
+					installTestConverter(dest, "cp \"$1\" \"$2\"\nln -s \"${0%/*}/first.png.xmp\" \"$2.xmp\"");
+					expectRecovery = true;
+				}
+
+				const auto result = save({ first, second });
+				REQUIRE(result.first().result == Image::SaveResult::Saved);
+				REQUIRE(result.last().result == Image::SaveResult::Saved);
+				REQUIRE(QFileInfo(png).isFile());
+				REQUIRE(QFileInfo(dest.filePath("second.png")).isFile());
+				REQUIRE_FALSE(image->md5().isEmpty());
+				REQUIRE_FALSE(image->needsMetadataDetails());
+				REQUIRE_FALSE(profile->metadataDatabase()->exists(site->url(), "7331", image->md5()));
+				if (blocked) {
+					REQUIRE(QFileInfo(xmp).isDir());
+					REQUIRE(QFileInfo(dest.filePath("second.png.xmp")).isFile());
+				} else {
+					const auto retained = QDir(work.path()).entryList({ "save-*" }, QDir::Dirs);
+					REQUIRE(retained.size() == 1);
+					REQUIRE(QFileInfo(work.filePath(retained.first() + "/first.png")).isFile());
+					REQUIRE_FALSE(QFile::exists(dest.filePath("second.png.xmp")));
+				}
+			}
 		}
 	#endif
 }

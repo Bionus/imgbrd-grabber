@@ -106,6 +106,11 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 		}
 	}
 
+	checkSidecarCandidates(promise, candidates, omitExtension);
+}
+
+void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap<QString, MissingSidecar> &candidates, bool omitExtension)
+{
 	// Reuse the directory listing to avoid a network round trip per existing sidecar.
 	QString directory;
 	QSet<QString> sidecars;
