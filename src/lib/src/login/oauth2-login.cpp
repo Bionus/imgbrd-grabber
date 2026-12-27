@@ -1,7 +1,7 @@
 #include "login/oauth2-login.h"
 #include <QByteArray>
 #include <QCoreApplication>
-#include <QDataStream>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QJsonDocument>
@@ -10,10 +10,13 @@
 #include <QOAuthHttpServerReplyHandler>
 #include <QRandomGenerator>
 #include <QUrlQuery>
+#include <limits>
+#include <utility>
 #include "auth/oauth2-auth.h"
 #include "logger.h"
 #include "login/site-network-access-manager.h"
 #include "mixed-settings.h"
+#include "models/profile.h"
 #include "models/site.h"
 #include "network/network-manager.h"
 #include "network/network-reply.h"
@@ -29,6 +32,21 @@ OAuth2Login::OAuth2Login(OAuth2Auth *auth, Site *site, NetworkManager *manager, 
 	m_refreshToken = m_settings->value("auth/refreshToken").toString();
 	m_accessTokenExpiration = m_settings->value("auth/accessTokenExpiration").toDateTime();
 	m_refreshTokenExpiration = m_settings->value("auth/refreshTokenExpiration").toDateTime();
+
+	m_refreshTimer.setSingleShot(true);
+	connect(&m_refreshTimer, &QTimer::timeout, this, &OAuth2Login::basicRefresh);
+	// A site can outlive its entry in the profile.
+	connect(m_site->getProfile(), &Profile::siteDeleted, this, [this](Site *site) {
+		if (site == m_site) {
+			m_refreshTimer.stop();
+		}
+	});
+	connect(m_site->getProfile(), &QObject::destroyed, &m_refreshTimer, &QTimer::stop);
+
+	// Saving site settings replaces the login object without logging in again.
+	if (m_manager != nullptr && m_site->isLoggedIn()) {
+		scheduleRefresh();
+	}
 }
 
 bool OAuth2Login::isTestable() const
@@ -37,12 +55,52 @@ bool OAuth2Login::isTestable() const
 		&& ((m_auth->authType() != "authorization_code" && m_auth->authType() != "pkce") || !m_auth->authorizationUrl().isEmpty());
 }
 
-QString toUrlBase64(const QByteArray &data)
+static QString generateCodeVerifier()
 {
-	static const QRegularExpression rxInvalidB64("=+$");
-	QString ret = data.toBase64();
-	ret.replace('+', '-').replace('/', '_').remove(rxInvalidB64);
-	return ret;
+	quint32 bytes[16];
+	QRandomGenerator::system()->fillRange(bytes);
+	return QByteArray(reinterpret_cast<const char*>(bytes), sizeof(bytes)).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+}
+
+static QString codeChallenge(const QString &verifier)
+{
+	return QCryptographicHash::hash(verifier.toLatin1(), QCryptographicHash::Sha256).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+}
+
+QUrl OAuth2Login::startPixivLogin()
+{
+	// The browser dialog must not refresh the previously saved account.
+	m_refreshTimer.stop();
+	m_codeVerifier = generateCodeVerifier();
+	QUrl url(m_auth->authorizationUrl());
+	QUrlQuery query;
+	query.addQueryItem("code_challenge", codeChallenge(m_codeVerifier));
+	query.addQueryItem("code_challenge_method", "S256");
+	query.addQueryItem("client", "pixiv-android");
+	url.setQuery(query);
+	return url;
+}
+
+void OAuth2Login::finishPixivLogin(const QUrl &origin, const QUrl &callback)
+{
+	// Pixiv returns the code through its app scheme, but expects the HTTPS redirect URI at exchange.
+	const QString verifier = std::exchange(m_codeVerifier, QString());
+	const QUrlQuery query(callback);
+	const QStringList codes = query.allQueryItemValues("code", QUrl::FullyDecoded);
+	if (verifier.isEmpty() || origin.scheme() != "https" || !origin.host().endsWith(".pixiv.net")
+		|| callback.adjusted(QUrl::RemoveQuery) != QUrl("pixiv://account/login")
+		|| query.hasQueryItem("error") || codes.size() != 1 || codes.first().isEmpty()) {
+		emit loggedIn(Result::Failure);
+		return;
+	}
+
+	postRequest({
+		{ "grant_type", "authorization_code" },
+		{ "code", codes.first() },
+		{ "code_verifier", verifier },
+		{ "redirect_uri", m_auth->redirectUrl() },
+		{ "include_policy", "true" }
+	});
 }
 
 // https://www.oauth.com/oauth2-servers/access-tokens/client-credentials/
@@ -209,6 +267,7 @@ void OAuth2Login::loginAuthorizationCode()
 			m_settings->setValue("auth/refreshToken", m_refreshToken);
 			m_settings->setValue("auth/accessTokenExpiration", m_accessTokenExpiration);
 			m_settings->remove("auth/refreshTokenExpiration");
+			scheduleRefresh();
 
 			emit loggedIn(Result::Success);
 
@@ -218,21 +277,12 @@ void OAuth2Login::loginAuthorizationCode()
 		}
 	});
 
-	// Generate a base64 from 32 random bytes
-	QByteArray byteVerifier;
-	QDataStream stream(&byteVerifier, QIODevice::WriteOnly);
-	for (int i = 0; i < 8; ++i) {
-		stream << QRandomGenerator::global()->generate();
-	}
-	const QString codeVerifier = toUrlBase64(byteVerifier);
-
 	// PKCE challenge
 	if (m_auth->authType() == "pkce") {
+		const QString codeVerifier = generateCodeVerifier();
 		flow->setModifyParametersFunction([=](QAbstractOAuth::Stage stage, QMultiMap<QString, QVariant> *parameters) {
 			if (stage == QAbstractOAuth::Stage::RequestingAuthorization) {
-				const QString codeChallenge = toUrlBase64(QCryptographicHash::hash(codeVerifier.toLatin1(), QCryptographicHash::Sha256));
-
-				parameters->insert("code_challenge", codeChallenge);
+				parameters->insert("code_challenge", codeChallenge(codeVerifier));
 				parameters->insert("code_challenge_method", "S256");
 
 				// TODO(Bionus): do this correctly in the JS file
@@ -271,14 +321,14 @@ void OAuth2Login::login()
 {
 	// If the current access token is invalid, but we have a valid refresh token, perform a refresh instead of a login flow
 	const QDateTime now = QDateTime::currentDateTimeUtc();
-	const bool validRefreshToken = !m_refreshToken.isEmpty() && (!m_refreshTokenExpiration.isValid() || m_accessTokenExpiration <= now);
-	if (validRefreshToken && (!m_accessTokenExpiration.isValid() || m_accessTokenExpiration <= now)) {
+	if (hasValidRefreshToken(now) && (!m_accessTokenExpiration.isValid() || m_accessTokenExpiration <= now)) {
 		refresh(true);
 		return;
 	}
 
 	// If we still have a valid access token, we can skip the login flow
 	if (!m_accessToken.isEmpty() && m_accessTokenExpiration > now) {
+		scheduleRefresh();
 		emit loggedIn(Result::Success);
 		return;
 	}
@@ -303,9 +353,29 @@ void OAuth2Login::loginFinished()
 	emit loggedIn(result);
 }
 
+bool OAuth2Login::hasValidRefreshToken(const QDateTime &now) const
+{
+	return !m_refreshToken.isEmpty() && (!m_refreshTokenExpiration.isValid() || m_refreshTokenExpiration > now);
+}
+
+void OAuth2Login::scheduleRefresh()
+{
+	m_refreshTimer.stop();
+	const QDateTime now = QDateTime::currentDateTimeUtc();
+	const qint64 delay = now.msecsTo(m_accessTokenExpiration) / 2;
+	if (m_accessToken.isEmpty() || delay <= 0 || !hasValidRefreshToken(now)) {
+		return;
+	}
+
+	// Refresh halfway through the remaining lifetime, within QTimer's interval range.
+	m_refreshTimer.start(static_cast<int>(qMin<qint64>(delay, std::numeric_limits<int>::max())));
+}
+
 void OAuth2Login::basicRefresh()
 {
-	refresh(false);
+	if (hasValidRefreshToken(QDateTime::currentDateTimeUtc())) {
+		refresh(false);
+	}
 }
 
 void OAuth2Login::refresh(bool login)
@@ -321,8 +391,8 @@ void OAuth2Login::refresh(bool login)
 	log(QStringLiteral("[%1] Refreshing OAuth2 token...").arg(m_site->url()), Logger::Info);
 
 	// Without a refresh token, there's nothing to do
-	if (m_refreshToken.isEmpty()) {
-		log(QStringLiteral("[%1] Cannot refresh OAuth2 token without a refresh token").arg(m_site->url()), Logger::Warning);
+	if (!hasValidRefreshToken(QDateTime::currentDateTimeUtc())) {
+		log(QStringLiteral("[%1] Cannot refresh OAuth2 token without a valid refresh token").arg(m_site->url()), Logger::Warning);
 		if (login) {
 			emit loggedIn(Result::Failure);
 		}
@@ -331,6 +401,7 @@ void OAuth2Login::refresh(bool login)
 	}
 
 	// Set the refresh status and block other refresh requests until this one is completed
+	m_refreshTimer.stop();
 	m_refreshing = true;
 	m_refreshForLogin = login;
 
@@ -349,16 +420,19 @@ void OAuth2Login::refresh(bool login)
 	} else {
 		const QString consumerKey = m_settings->value("auth/consumerKey").toString();
 		const QString consumerSecret = m_settings->value("auth/consumerSecret").toString();
-		const QList<QStrP> body {
+		QList<QStrP> body {
 			{ "grant_type", "refresh_token" },
 			{ "client_id", consumerKey },
 			{ "client_secret", consumerSecret },
 			{ "refresh_token", m_refreshToken }
 		};
+		if (m_site->type() == "Pixiv") {
+			body << QStrP("include_policy", "true");
+		}
 
 		QString bodyStr;
 		for (const QStrP &pair : body) {
-			bodyStr += (!bodyStr.isEmpty() ? "&" : "") + pair.first + "=" + pair.second;
+			bodyStr += (!bodyStr.isEmpty() ? "&" : "") + pair.first + "=" + QUrl::toPercentEncoding(pair.second);
 		}
 
 		data = bodyStr.toUtf8();
@@ -467,7 +541,13 @@ bool OAuth2Login::readResponse(NetworkReply *reply)
 		return false;
 	}
 
-	m_accessToken = jsonObject.value("access_token").toString();
+	// Never replace valid credentials with a partial response from an interactive login.
+	const QString accessToken = jsonObject.value("access_token").toString();
+	if (reply->error() != QNetworkReply::NoError || accessToken.isEmpty()
+		|| (reply == m_tokenReply && m_auth->urlProtocol() == "pixiv" && jsonObject.value("refresh_token").toString().isEmpty())) {
+		return false;
+	}
+	m_accessToken = accessToken;
 	m_settings->setValue("auth/accessToken", m_accessToken);
 	log(QStringLiteral("[%1] Successfully received OAuth2 access token").arg(m_site->url()), Logger::Debug);
 
@@ -488,8 +568,6 @@ bool OAuth2Login::readResponse(NetworkReply *reply)
 	}
 
 	if (!m_accessTokenExpiration.isNull()) {
-		const int expiresSecond = QDateTime::currentDateTime().secsTo(m_accessTokenExpiration);
-		QTimer::singleShot((expiresSecond / 2) * 1000, this, SIGNAL(basicRefresh()));
 		log(QStringLiteral("[%1] Token will expire at '%2'").arg(m_site->url(), m_accessTokenExpiration.toString("yyyy-MM-dd HH:mm:ss")), Logger::Debug);
 		m_settings->setValue("auth/accessTokenExpiration", m_accessTokenExpiration);
 	} else {
@@ -502,6 +580,7 @@ bool OAuth2Login::readResponse(NetworkReply *reply)
 		m_settings->remove("auth/refreshTokenExpiration");
 	}
 
+	scheduleRefresh();
 	return true;
 }
 
@@ -509,8 +588,7 @@ void OAuth2Login::complementRequest(QNetworkRequest *request) const
 {
 	// Trigger a token refresh in the background if the access token is expired and we have a valid refresh token
 	const QDateTime now = QDateTime::currentDateTimeUtc();
-	const bool validRefreshToken = !m_refreshToken.isEmpty() && (!m_refreshTokenExpiration.isValid() || m_accessTokenExpiration <= now);
-	if (validRefreshToken && (!m_accessTokenExpiration.isValid() || m_accessTokenExpiration <= now)) {
+	if (hasValidRefreshToken(now) && (!m_accessTokenExpiration.isValid() || m_accessTokenExpiration <= now)) {
 		const_cast<OAuth2Login*>(this)->refresh(false);
 	}
 

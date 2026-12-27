@@ -1,7 +1,9 @@
 #include "webview-window.h"
 #include <QWebEngineCookieStore>
+#include <QWebEngineNavigationRequest>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
+#include <QWebEngineSettings>
 #include <utility>
 #include <ui_webview-window.h>
 #include "models/site.h"
@@ -73,6 +75,41 @@ WebViewWindow::WebViewWindow(Site *site, QStringList cookies, QWidget *parent)
 	: WebViewWindow(site, parent)
 {
 	m_cookies = std::move(cookies);
+}
+
+WebViewWindow::WebViewWindow(const QUrl &url, const QString &callbackScheme, const QString &acceptLanguage, QWidget *parent)
+	: QDialog(parent), ui(new Ui::WebViewWindow), m_site(nullptr)
+{
+	setAttribute(Qt::WA_DeleteOnClose);
+	ui->setupUi(this);
+	ui->lineUrl->setReadOnly(true);
+	ui->buttonGo->hide();
+
+	// A new off-the-record profile uses the browser's own user agent, not the API client's.
+	auto *profile = new QWebEngineProfile(this);
+	profile->setHttpAcceptLanguage(acceptLanguage);
+	auto *page = new QWebEnginePage(profile, ui->webView);
+	ui->webView->setPage(page);
+	connect(page, &QWebEnginePage::urlChanged, this, [this](const QUrl &current) {
+		ui->lineUrl->setText(current.toString(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment));
+	});
+
+	// Scripted app redirects require this policy. Reject every non-HTTPS navigation
+	// here so WebEngine never passes a code or another custom scheme to the OS.
+	page->settings()->setUnknownUrlSchemePolicy(QWebEngineSettings::AllowAllUnknownUrlSchemes);
+	connect(page, &QWebEnginePage::navigationRequested, this, [this, page, callbackScheme](QWebEngineNavigationRequest &request) {
+		const QUrl target = request.url();
+		if (target.scheme() == "https") {
+			return;
+		}
+		request.reject();
+		if (request.isMainFrame() && target.scheme() == callbackScheme) {
+			ui->webView->setEnabled(false);
+			ui->lineUrl->setText(tr("Signing in..."));
+			emit authorizationCallback(page->url(), target);
+		}
+	});
+	page->load(url);
 }
 
 WebViewWindow::~WebViewWindow()
