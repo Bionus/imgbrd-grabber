@@ -241,6 +241,32 @@ TEST_CASE("Repair sidecars from the main window")
 			REQUIRE(messages.join("\n").contains("No missing or empty sidecars"));
 		}
 
+		SECTION("Confirm a rename before moving an existing sidecar")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			const QString alternate = Exiftool::sidecarPath(file, true);
+			QFile old(alternate);
+			REQUIRE(old.open(QFile::WriteOnly));
+			REQUIRE(old.write("manual tags") == 11);
+			old.close();
+			confirm = false;
+			window.repairSidecars();
+			REQUIRE(messages.last().contains("rename up to 1 existing XMP"));
+			REQUIRE(defaultsToNo);
+			REQUIRE(QFile::exists(alternate));
+			REQUIRE_FALSE(QFile::exists(sidecar));
+
+			confirm = true;
+			window.repairSidecars();
+			REQUIRE(messages.last() == "Repaired: 1\nSkipped: 0\nFailed: 0");
+			REQUIRE_FALSE(QFile::exists(alternate));
+			QFile renamed(sidecar);
+			REQUIRE(renamed.open(QFile::ReadOnly));
+			REQUIRE(renamed.readAll() == "manual tags");
+		}
+
 		SECTION("Report an empty selection when updating existing sidecars")
 		{
 			updateExisting = true;

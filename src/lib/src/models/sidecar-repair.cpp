@@ -1,7 +1,9 @@
 #include "models/sidecar-repair.h"
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMap>
 #include <QSet>
 #include <QSettings>
@@ -12,6 +14,11 @@
 #include "models/profile.h"
 #include "tags/tag.h"
 
+
+static const QStringList mediaExtensions {
+	"jpg", "jpeg", "png", "gif", "webp", "apng", "avif", "jxl", "bmp", "tif", "tiff", "heic", "heif",
+	"mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv", "flv", "ogv", "swf"
+};
 
 // An unregistered file can also use the same XMP name. Check the directory
 // just before updating an existing file or creating a missing sidecar.
@@ -34,10 +41,6 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 		// An existing XMP may belong to a format that was enabled in the past.
 		// Text logs and retained ZIPs only count if explicitly enabled above.
 		if (QFileInfo::exists(Exiftool::sidecarPath(path, true))) {
-			static const QStringList mediaExtensions {
-				"jpg", "jpeg", "png", "gif", "webp", "apng", "avif", "jxl", "bmp", "tif", "tiff", "heic", "heif",
-				"mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv", "flv", "ogv", "swf"
-			};
 			for (const QString &ext : mediaExtensions) {
 				if (!extensions.contains(ext, SidecarCaseSensitivity) && siblingExists(ext)) {
 					return true;
@@ -66,6 +69,11 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 bool needsSidecarRepair(const QFileInfo &sidecar, bool updateExisting)
 {
 	return !sidecar.isSymbolicLink() && (!sidecar.exists() || (sidecar.isFile() && (updateExisting || sidecar.size() == 0)));
+}
+
+static QString sidecarKey(const QString &name)
+{
+	return SidecarCaseSensitivity == Qt::CaseInsensitive ? name.toCaseFolded() : name;
 }
 
 // Work on a snapshot so the scanner never accesses the profile's database connections.
@@ -100,25 +108,27 @@ void findSidecarsToRepair(QPromise<QList<SidecarRepair>> &promise, const QMultiH
 
 		// Different media can share one sidecar name when the extension is omitted.
 		const QString sidecar = QDir::fromNativeSeparators(Exiftool::sidecarPath(path, omitExtension));
-		const QString key = SidecarCaseSensitivity == Qt::CaseInsensitive ? sidecar.toCaseFolded() : sidecar;
+		const QString key = sidecarKey(sidecar);
 		auto found = candidates.find(key);
 		if (found == candidates.end()) {
-			candidates.insert(key, { path, it.key(), updateExisting });
+			candidates.insert(key, { path, it.key(), updateExisting, {} });
 		} else if (!QFileInfo(found->path).isFile()) {
-			*found = { path, it.key(), updateExisting };
+			*found = { path, it.key(), updateExisting, {} };
 		} else if (found->md5 != it.key() && QFileInfo(path).isFile()) {
 			found->md5.clear();
 		}
 	}
 
-	checkSidecarCandidates(promise, candidates, omitExtension);
+	checkSidecarCandidates(promise, candidates, omitExtension, extensions);
 }
 
-void checkSidecarCandidates(QPromise<QList<SidecarRepair>> &promise, const QMap<QString, SidecarRepair> &candidates, bool omitExtension)
+void checkSidecarCandidates(QPromise<QList<SidecarRepair>> &promise, const QMap<QString, SidecarRepair> &candidates, bool omitExtension, const QStringList &extensions)
 {
-	// Reuse the directory listing to avoid a network round trip per existing sidecar.
+	// Count both possible names per media file, including unregistered siblings.
+	// For example, photo.jpg.xmp can belong to photo.jpg or photo.jpg.png.
 	QString directory;
-	QSet<QString> sidecars;
+	QSet<QString> populated;
+	QHash<QString, int> owners;
 	QList<SidecarRepair> repairs;
 	int current = 0;
 	promise.setProgressRange(0, candidates.size());
@@ -128,19 +138,46 @@ void checkSidecarCandidates(QPromise<QList<SidecarRepair>> &promise, const QMap<
 		}
 		promise.setProgressValue(++current);
 		const QFileInfo sidecar(Exiftool::sidecarPath(it->path, omitExtension));
-		if (!it->updateExisting && directory != sidecar.path()) {
+		if (directory != sidecar.path()) {
 			directory = sidecar.path();
-			sidecars.clear();
-			const auto entries = QDir(directory).entryInfoList({ "*.xmp" }, QDir::Files | QDir::Hidden, QDir::NoSort);
-			for (const QFileInfo &entry : entries) {
-				if (entry.size() > 0) {
-					sidecars.insert(entry.fileName());
+			populated.clear();
+			owners.clear();
+			QDirIterator entries(directory, QDir::Files | QDir::Hidden);
+			while (!promise.isCanceled() && entries.hasNext()) {
+				const QFileInfo entry = entries.nextFileInfo();
+				const QString ext = entry.suffix();
+				if (ext.compare("xmp", Qt::CaseInsensitive) == 0) {
+					if (entry.size() > 0) {
+						populated.insert(sidecarKey(entry.fileName()));
+					}
+					continue;
+				}
+				const bool unfiltered = extensions.isEmpty() && ext.compare("xmp_original", Qt::CaseInsensitive) != 0;
+				if (unfiltered || extensions.contains(ext, SidecarCaseSensitivity) || mediaExtensions.contains(ext, Qt::CaseInsensitive)) {
+					++owners[sidecarKey(entry.fileName())];
+					if (entry.completeBaseName() != entry.fileName()) {
+						++owners[sidecarKey(entry.completeBaseName())];
+					}
 				}
 			}
 		}
-		if (!sidecars.contains(sidecar.fileName()) && needsSidecarRepair(sidecar, it->updateExisting) && QFileInfo(it->path).isFile()) {
-			repairs.append(it.value());
+		if ((!it->updateExisting && populated.contains(sidecarKey(sidecar.fileName())))
+			|| !needsSidecarRepair(sidecar, it->updateExisting) || !QFileInfo(it->path).isFile()) {
+			continue;
 		}
+
+		SidecarRepair repair = it.value();
+		if (owners.value(sidecarKey(sidecar.completeBaseName())) != 1) {
+			repair.md5.clear();
+		} else if (!repair.md5.isEmpty() && !sidecar.exists()) {
+			const QFileInfo alternate(Exiftool::sidecarPath(it->path, !omitExtension));
+			if (alternate.isSymbolicLink() || (alternate.isFile() && owners.value(sidecarKey(alternate.completeBaseName())) != 1)) {
+				repair.md5.clear();
+			} else if (alternate.isFile()) {
+				repair.renameFrom = alternate.filePath();
+			}
+		}
+		repairs.append(repair);
 	}
 	promise.addResult(repairs);
 }
@@ -152,7 +189,7 @@ SidecarRepair::Result SidecarRepair::repair(Profile *profile) const
 	if (md5.isEmpty() || !database || !settings->value("Save/MetadataDatabase", false).toBool()) {
 		return Result::Skipped;
 	}
-	if (settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()) {
+	if (!renameFrom.isEmpty() || settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()) {
 		const auto extensions = settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 		if (hasSharedSidecar(path, extensions)) {
 			return Result::Skipped;
@@ -191,6 +228,20 @@ SidecarRepair::Result SidecarRepair::repair(Profile *profile) const
 		const QString sidecar = image.onlySidecarPath(path);
 		if (sidecar.isEmpty() || !needsSidecarRepair(QFileInfo(sidecar), updateExisting) || !file.isFile()) {
 			return Result::Skipped;
+		}
+		if (!renameFrom.isEmpty() && !QFileInfo::exists(sidecar)) {
+			const QFileInfo previous(renameFrom);
+			if (!previous.isFile() || previous.isSymbolicLink()) {
+				return Result::Skipped;
+			}
+			if (!QFile::rename(renameFrom, sidecar)) {
+				log(QStringLiteral("Could not rename sidecar file `%1` to `%2`").arg(renameFrom, sidecar), Logger::Warning);
+				return Result::Failed;
+			}
+			log(QStringLiteral("Renamed sidecar file `%1` to `%2`").arg(renameFrom, sidecar), Logger::Info);
+			if (!updateExisting && QFileInfo(sidecar).size() > 0) {
+				return Result::Repaired;
+			}
 		}
 		const auto mode = updateExisting ? Image::MetadataMode::RefreshSidecar : Image::MetadataMode::RepairSidecar;
 		if (!image.updateMetadata(path, true, mode)) {

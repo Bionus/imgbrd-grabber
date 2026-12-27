@@ -15,7 +15,7 @@
 #include "source-helpers.h"
 
 
-TEST_CASE("Repair missing and empty sidecars")
+TEST_CASE("Repair and refresh sidecars under the configured name")
 {
 	setupSource("Danbooru (2.0)");
 	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
@@ -119,6 +119,9 @@ TEST_CASE("Repair missing and empty sidecars")
 	REQUIRE_FALSE(content.contains("Unrelated"));
 	REQUIRE(scan().isEmpty());
 	REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
+	if (!omitExtension) {
+		REQUIRE(QFile::remove(sibling));
+	}
 
 	// A manual refresh uses the current templates even for a newly created XMP.
 	settings->setValue("Save/MetadataUpdateExisting", false);
@@ -127,11 +130,50 @@ TEST_CASE("Repair missing and empty sidecars")
 	settings->setValue("key", "XMP:Description");
 	settings->setValue("value", "refreshed %id%");
 	settings->endArray();
+	const auto mediaDate = QFileInfo(path).lastModified();
+	const QString alternate = Exiftool::sidecarPath(path, !omitExtension);
+	REQUIRE(QFile::rename(sidecar, alternate));
+	const auto rename = scan();
+	REQUIRE(rename.size() == 1);
+	REQUIRE(rename.first().renameFrom == QDir::fromNativeSeparators(alternate));
+	REQUIRE_FALSE(QFile::exists(sidecar));
+
+	// Either rename and refresh in one operation, or rename first and
+	// then refresh with a second XMP present.
+	const bool bothExist = GENERATE(true, false);
+	CAPTURE(bothExist);
+	if (bothExist) {
+		// Recheck both the media and XMP names after confirmation.
+		REQUIRE(QFile(sibling).open(QFile::WriteOnly));
+		REQUIRE(rename.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
+		REQUIRE(QFile::remove(sibling));
+		REQUIRE(QFile::copy(alternate, sidecar));
+		REQUIRE(rename.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
+		REQUIRE(QFile::exists(alternate));
+		REQUIRE(QFile::remove(sidecar));
+		REQUIRE(QFile::rename(alternate, alternate + ".saved"));
+		REQUIRE(rename.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
+		REQUIRE(QFile::rename(alternate + ".saved", alternate));
+		REQUIRE(rename.first().repair(profile.data()) == SidecarRepair::Result::Repaired);
+		REQUIRE_FALSE(QFile::exists(alternate));
+		REQUIRE(xmp.open(QFile::ReadOnly));
+		REQUIRE(xmp.readAll() == content);
+		xmp.close();
+		REQUIRE(QFile::copy(sidecar, alternate));
+		REQUIRE(scan().isEmpty());
+	}
+
 	const auto refresh = scan(true);
 	REQUIRE(refresh.size() == 1);
 	REQUIRE(refresh.first().path == path);
-	const auto mediaDate = QFileInfo(path).lastModified();
+	REQUIRE(refresh.first().renameFrom.isEmpty() == bothExist);
 	REQUIRE(refresh.first().repair(profile.data()) == SidecarRepair::Result::Repaired);
+	REQUIRE(QFile::exists(alternate) == bothExist);
+	if (bothExist) {
+		QFile other(alternate);
+		REQUIRE(other.open(QFile::ReadOnly));
+		REQUIRE(other.readAll() == content);
+	}
 	REQUIRE(xmp.open(QFile::ReadOnly));
 	const QByteArray updated = xmp.readAll();
 	REQUIRE(updated.contains("refreshed 123"));
@@ -143,6 +185,19 @@ TEST_CASE("Repair missing and empty sidecars")
 	QFile media(path);
 	REQUIRE(media.open(QFile::ReadOnly));
 	REQUIRE(media.readAll() == original.data());
+
+	#ifdef Q_OS_LINUX
+		if (!omitExtension && !empty && !bothExist) {
+			// Only the new name exceeds the 255-byte filename limit.
+			const QString stem = dir.filePath("images/" + QString(250, 'a'));
+			addFile(stem + ".png");
+			REQUIRE(QFile::copy(sidecar, stem + ".xmp"));
+			const auto tooLong = scan();
+			REQUIRE(tooLong.size() == 1);
+			REQUIRE(tooLong.first().repair(profile.data()) == SidecarRepair::Result::Failed);
+			REQUIRE(QFileInfo(stem + ".xmp").size() == updated.size());
+		}
+	#endif
 }
 
 TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
@@ -175,9 +230,9 @@ TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
 
 		SECTION("After selecting candidates, before listing their directories")
 		{
-			const QMap<QString, SidecarRepair> candidates { { Exiftool::sidecarPath(path, true), { path, md5 } } };
+			const QMap<QString, SidecarRepair> candidates { { Exiftool::sidecarPath(path, true), { path, md5, false, {} } } };
 			future.cancel();
-			checkSidecarCandidates(promise, candidates, true);
+			checkSidecarCandidates(promise, candidates, true, {});
 			REQUIRE(future.progressValue() == 0);
 		}
 
@@ -219,6 +274,44 @@ TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
 		promise.finish();
 		REQUIRE(promise.future().result().isEmpty());
 	}
+}
+
+TEST_CASE("Sidecar renames require a unique owner for both names")
+{
+	QTemporaryDir dir;
+	REQUIRE(dir.isValid());
+	const QString path = dir.filePath("photo.jpg");
+	const bool omitExtension = GENERATE(true, false);
+	const QString alternate = Exiftool::sidecarPath(path, !omitExtension);
+	const QString target = Exiftool::sidecarPath(path, omitExtension);
+	REQUIRE(QFile(path).open(QFile::WriteOnly));
+	REQUIRE(QFile(alternate).open(QFile::WriteOnly));
+	const auto scan = [&]() {
+		QPromise<QList<SidecarRepair>> promise;
+		promise.start();
+		findSidecarsToRepair(promise, { { "md5", path } }, dir.path(), { "jpg" }, omitExtension, true);
+		promise.finish();
+		const auto result = promise.future().result();
+		REQUIRE(result.size() == 1);
+		return result.first();
+	};
+	SECTION("An empty alternate can be renamed and rebuilt")
+	{
+		REQUIRE(scan().renameFrom == QDir::fromNativeSeparators(alternate));
+		REQUIRE_FALSE(QFile::exists(target));
+		REQUIRE(QFile(target).open(QFile::WriteOnly));
+		REQUIRE(scan().renameFrom.isEmpty());
+		REQUIRE(scan().md5 == "md5");
+	}
+	SECTION("Unregistered media can share either name even with another extension filter")
+	{
+		const QString sibling = GENERATE("photo.png", "photo.jpg.png");
+		REQUIRE(QFile(dir.filePath(sibling)).open(QFile::WriteOnly));
+		REQUIRE(scan().renameFrom.isEmpty());
+		REQUIRE(scan().md5.isEmpty());
+		REQUIRE_FALSE(QFile::exists(target));
+	}
+	REQUIRE(QFile::exists(alternate));
 }
 
 TEST_CASE("A shared XMP name is ambiguous only while both media files exist")

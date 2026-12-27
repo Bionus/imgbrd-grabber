@@ -71,11 +71,15 @@ Grabber checks files in its MD5 list using the Exiftool extensions and sidecar n
 
 By default, Grabber repairs missing and empty XMP files. Select **Also update existing sidecars** to refresh every matching XMP, regardless of age. This works even when **Update the metadata of existing files** is off. The checkbox starts unchecked each time you open the dialog.
 
+For `photo.jpg`, Grabber checks both `photo.xmp` and `photo.jpg.xmp`. **Do not include original extension in sidecar file names** selects the first name when checked and the second when unchecked.
+
+If only the other name exists, Grabber offers to rename it after the scan. A rename keeps the contents intact unless the file is empty or you selected **Also update existing sidecars**. If both names exist, Grabber keeps both and only repairs or updates the configured one.
+
 Click **Start** to scan the folder and its subfolders. Grabber shows the count and asks for confirmation before writing. It uses your current Exiftool properties and the metadata saved for each MD5, without fetching posts again. Updating an existing XMP can overwrite manual edits to those properties.
 
 The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
 
-The tool leaves the media and its dates unchanged. It skips symbolic links to XMP files, ambiguous MD5 records and files without usable metadata. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. You can cancel and run it again later.
+The tool leaves the media and its dates unchanged. It skips symbolic links to XMP files, ambiguous MD5 records and files without usable metadata. Grabber skips a rename if either name could belong to another media file, even one outside the MD5 list. For example, `photo.jpg` and `photo.png` can both use `photo.xmp`. You can cancel and run the tool again later.
 
 
 ## Updating metadata of existing files

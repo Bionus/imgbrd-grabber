@@ -951,10 +951,14 @@ void MainWindow::repairSidecars()
 		QMessageBox::warning(this, title, tr("Could not start Exiftool."));
 		return;
 	}
-	const QString question = updateExisting
+	const auto renames = std::count_if(sidecars.cbegin(), sidecars.cend(), [](const SidecarRepair &file) { return !file.renameFrom.isEmpty(); });
+	QString question = updateExisting
 		? tr("Create or update %n XMP file(s) using saved metadata and your current Exiftool settings? This will overwrite existing sidecars regardless of age.", "", sidecars.size())
-		: tr("Found %n missing or empty XMP file(s). Rebuild them using saved metadata and your current Exiftool settings?", "", sidecars.size());
-	const auto defaultButton = updateExisting ? QMessageBox::No : QMessageBox::Yes;
+		: tr("Found %n missing or empty XMP file(s) under the configured names. Repair them?", "", sidecars.size());
+	if (renames > 0) {
+		question += "\n\n" + tr("Grabber will rename up to %n existing XMP file(s) to match your sidecar naming setting.", "", renames);
+	}
+	const auto defaultButton = updateExisting || renames > 0 ? QMessageBox::No : QMessageBox::Yes;
 	if (QMessageBox::question(this, title, question, QMessageBox::Yes | QMessageBox::No, defaultButton) != QMessageBox::Yes) {
 		return;
 	}
