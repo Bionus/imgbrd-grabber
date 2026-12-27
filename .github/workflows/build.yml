@@ -512,8 +512,8 @@ jobs:
         shell: cmd
         working-directory: src/lib
         run: |
-          ..\..\build\lib\tests\lib-tests.exe
-          ..\..\build\cli\tests\cli-tests.exe
+          ..\..\build\lib\tests\lib-tests.exe || exit /b 1
+          ..\..\build\cli\tests\cli-tests.exe || exit /b 1
         env:
           QTDIR: ${{ env.QT_ROOT_DIR }}
           QT_PLUGIN_PATH: ${{ env.QT_ROOT_DIR }}\plugins
