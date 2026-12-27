@@ -1,3 +1,4 @@
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -83,7 +84,7 @@ TEST_CASE("Metadata settings follow their prerequisites and preserve the legacy 
 }
 
 
-TEST_CASE("Repair missing sidecars from the main window")
+TEST_CASE("Repair sidecars from the main window")
 {
 	setupSource("Danbooru (2.0)");
 	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
@@ -107,6 +108,9 @@ TEST_CASE("Repair missing sidecars from the main window")
 	bool scanCanceled = false;
 	bool confirm = true;
 	bool sawFolder = false;
+	bool updateExisting = false;
+	bool uncheckedOnOpen = false;
+	bool defaultsToNo = false;
 	constexpr int dialogTimeout = 15000;
 	QElapsedTimer elapsed;
 	elapsed.start();
@@ -124,11 +128,17 @@ TEST_CASE("Repair missing sidecars from the main window")
 		} else if (auto *box = qobject_cast<QMessageBox*>(dialog)) {
 			messages.append(box->text());
 			if (auto *button = box->button(confirm ? QMessageBox::Yes : QMessageBox::No)) {
+				defaultsToNo = box->defaultButton() == box->button(QMessageBox::No);
 				button->click();
 			} else {
 				box->accept();
 			}
 		} else if (auto *folder = dialog->findChild<QLineEdit*>("lineFolder")) {
+			auto *checkbox = dialog->findChild<QCheckBox*>("checkUpdateExistingSidecars");
+			uncheckedOnOpen = checkbox && !checkbox->isChecked() && dialog->windowTitle() == "Repair sidecars";
+			if (checkbox) {
+				checkbox->setChecked(updateExisting);
+			}
 			auto *start = dialog->findChild<QPushButton*>("buttonStart");
 			const QString path = folder->text();
 			folder->clear();
@@ -145,7 +155,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 
 	SECTION("Explain which settings must be enabled")
 	{
-		window.repairMissingSidecars();
+		window.repairSidecars();
 		REQUIRE(messages.join("\n").contains("Only sidecar"));
 	}
 
@@ -160,14 +170,18 @@ TEST_CASE("Repair missing sidecars from the main window")
 	SECTION("Cancel before scanning")
 	{
 		chooseFolder = false;
-		window.repairMissingSidecars();
+		auto *action = window.findChild<QAction*>("actionRepairSidecars");
+		REQUIRE(action != nullptr);
+		REQUIRE(action->text() == "Repair sidecars");
+		action->trigger();
 		REQUIRE(sawFolder);
+		REQUIRE(uncheckedOnOpen);
 		REQUIRE(messages.isEmpty());
 	}
 
 	SECTION("Require files and metadata")
 	{
-		window.repairMissingSidecars();
+		window.repairSidecars();
 		REQUIRE(messages.join("\n").contains("Repair requires saved metadata"));
 	}
 
@@ -188,7 +202,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 		{
 			QSqlQuery query(QSqlDatabase::database("MD5 database - tests/resources/md5s.sqlite"));
 			REQUIRE(query.exec("ALTER TABLE md5s RENAME COLUMN path TO unavailable"));
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(messages.join("\n").contains("Could not read the MD5 list"));
 		}
 
@@ -206,7 +220,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 			pool->setMaxThreadCount(1);
 			pool->start([gate]() { gate->tryAcquire(1, dialogTimeout); });
 			cancelScan = true;
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(sawFolder);
 			REQUIRE(scanCanceled);
 			REQUIRE(messages.isEmpty());
@@ -216,15 +230,69 @@ TEST_CASE("Repair missing sidecars from the main window")
 		SECTION("Explain inaccessible folders")
 		{
 			settings->setValue("Save/path", directory.filePath("missing"));
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(messages.join("\n").contains("Could not access"));
 		}
 
 		SECTION("Leave non-empty sidecars alone")
 		{
 			REQUIRE(QFile::copy(file, sidecar));
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(messages.join("\n").contains("No missing or empty sidecars"));
+		}
+
+		SECTION("Report an empty selection when updating existing sidecars")
+		{
+			updateExisting = true;
+			settings->setValue("Save/MetadataExiftoolExtensions", "jpg");
+			window.repairSidecars();
+			REQUIRE(messages.join("\n").contains("No matching files"));
+		}
+
+		SECTION("Confirm before refreshing existing sidecars and creating missing ones")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			settings->setValue("Save/MetadataUpdateExisting", false);
+			window.repairSidecars();
+			const auto readSidecar = [&]() {
+				QFile xmp(sidecar);
+				REQUIRE(xmp.open(QFile::ReadOnly));
+				return xmp.readAll();
+			};
+			const auto original = readSidecar();
+			REQUIRE(original.contains("firsttag"));
+			entry.allTags = QStringList { "updatedtag" };
+			REQUIRE(profile->metadataDatabase()->save(entry));
+			REQUIRE(QDir(directory.path()).mkdir("nested"));
+			const QString other = directory.filePath("nested/second.png");
+			REQUIRE(QFile::copy(file, other));
+			profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+			const QString otherSidecar = Exiftool::sidecarPath(other, false);
+
+			updateExisting = true;
+			confirm = false;
+			window.repairSidecars();
+			REQUIRE(messages.last().contains("2 XMP"));
+			REQUIRE(messages.last().contains("overwrite existing sidecars"));
+			REQUIRE(defaultsToNo);
+			REQUIRE(readSidecar() == original);
+			REQUIRE_FALSE(QFile::exists(otherSidecar));
+
+			confirm = true;
+			window.repairSidecars();
+			REQUIRE(uncheckedOnOpen);
+			REQUIRE(messages.last() == "Repaired: 2\nSkipped: 0\nFailed: 0");
+			REQUIRE(readSidecar().contains("updatedtag"));
+			REQUIRE_FALSE(readSidecar().contains("firsttag"));
+			REQUIRE(QFileInfo(otherSidecar).size() > 0);
+			REQUIRE_FALSE(settings->value("Save/MetadataUpdateExisting").toBool());
+
+			updateExisting = false;
+			window.repairSidecars();
+			REQUIRE(uncheckedOnOpen);
+			REQUIRE(messages.last().contains("No missing or empty sidecars"));
 		}
 
 		#ifdef Q_OS_UNIX
@@ -233,7 +301,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 				const QByteArray path = qgetenv("PATH");
 				const auto restore = qScopeGuard([&]() { qputenv("PATH", path); });
 				REQUIRE(qputenv("PATH", directory.path().toUtf8()));
-				window.repairMissingSidecars();
+				window.repairSidecars();
 				REQUIRE(messages.join("\n").contains("Could not start Exiftool"));
 			}
 		#endif
@@ -254,13 +322,13 @@ TEST_CASE("Repair missing sidecars from the main window")
 				REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
 			}
 			confirm = false;
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(messages.join("\n").contains("missing or empty XMP"));
 			REQUIRE(QFile::exists(sidecar) == empty);
 			REQUIRE(QFileInfo(sidecar).size() == 0);
 
 			confirm = true;
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(QFileInfo(sidecar).size() > 0);
 			REQUIRE_FALSE(QFile::exists(Exiftool::sidecarPath(other, false)));
 			REQUIRE_FALSE(messages.isEmpty());
@@ -284,7 +352,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 					}
 				}
 			});
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE(QFile::exists(sidecar) != QFile::exists(Exiftool::sidecarPath(other, false)));
 			REQUIRE_FALSE(messages.isEmpty());
 			REQUIRE(messages.last().startsWith("Repair canceled.\nRepaired: 1"));
@@ -296,7 +364,7 @@ TEST_CASE("Repair missing sidecars from the main window")
 				SKIP("Exiftool is not installed");
 			}
 			settings->setValue("tempPathOverride", file);
-			window.repairMissingSidecars();
+			window.repairSidecars();
 			REQUIRE_FALSE(QFile::exists(sidecar));
 			REQUIRE_FALSE(messages.isEmpty());
 			REQUIRE(messages.last() == "Repaired: 0\nSkipped: 0\nFailed: 1");

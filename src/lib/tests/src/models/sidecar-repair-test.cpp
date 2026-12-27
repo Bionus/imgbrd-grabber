@@ -48,10 +48,10 @@ TEST_CASE("Repair missing and empty sidecars")
 	if (empty) {
 		REQUIRE(QFile(sidecar).open(QFile::WriteOnly));
 	}
-	const auto scan = [&]() {
-		QPromise<QList<MissingSidecar>> promise;
+	const auto scan = [&](bool updateExisting = false) {
+		QPromise<QList<SidecarRepair>> promise;
 		promise.start();
-		findMissingSidecars(promise, profile->md5Database()->getAll(), dir.filePath("images"), { "png" }, omitExtension);
+		findSidecarsToRepair(promise, profile->md5Database()->getAll(), dir.filePath("images"), { "png" }, omitExtension, updateExisting);
 		promise.finish();
 		REQUIRE(promise.future().resultCount() == 1);
 		return promise.future().result();
@@ -63,7 +63,7 @@ TEST_CASE("Repair missing and empty sidecars")
 
 	QSettings *settings = profile->getSettings();
 	settings->setValue("Save/MetadataDatabase", false);
-	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
+	REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
 	settings->setValue("Save/MetadataDatabase", true);
 	settings->setValue("Save/MetadataExiftoolSidecar", "only");
 	settings->setValue("Save/MetadataExiftoolSidecarNoExtension", omitExtension);
@@ -79,7 +79,7 @@ TEST_CASE("Repair missing and empty sidecars")
 	settings->setValue("key", "XMP:Title");
 	settings->setValue("value", "%gallery.name% %gallery.id% %gallery.date:format=yyyy-MM% %gallery.position:length=3%-%gallery.count:length=3%");
 	settings->endArray();
-	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
+	REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
 	REQUIRE(QFile::exists(sidecar) == empty);
 
 	if (Exiftool::version().isEmpty()) {
@@ -103,21 +103,43 @@ TEST_CASE("Repair missing and empty sidecars")
 	const QString sibling = dir.filePath("images/subfolder/example.file.jpg");
 	REQUIRE(QFile(sibling).open(QFile::WriteOnly));
 	if (omitExtension) {
-		REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
+		REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
 		REQUIRE(QFile::exists(sidecar) == empty);
 		REQUIRE(QFile::remove(sibling));
 	}
-	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Repaired);
+	REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Repaired);
 	QFile xmp(sidecar);
 	REQUIRE(xmp.open(QFile::ReadOnly));
 	const QByteArray content = xmp.readAll();
+	xmp.close();
 	REQUIRE(content.contains("firsttag"));
 	REQUIRE(content.contains("secondtag"));
 	REQUIRE(content.contains("3x2"));
 	REQUIRE(content.contains("Album 456 2025-01 003-012"));
 	REQUIRE_FALSE(content.contains("Unrelated"));
 	REQUIRE(scan().isEmpty());
-	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
+	REQUIRE(missing.first().repair(profile.data()) == SidecarRepair::Result::Skipped);
+
+	// A manual refresh uses the current templates even for a newly created XMP.
+	settings->setValue("Save/MetadataUpdateExisting", false);
+	settings->beginWriteArray("Save/MetadataExiftool");
+	settings->setArrayIndex(0);
+	settings->setValue("key", "XMP:Description");
+	settings->setValue("value", "refreshed %id%");
+	settings->endArray();
+	const auto refresh = scan(true);
+	REQUIRE(refresh.size() == 1);
+	REQUIRE(refresh.first().path == path);
+	const auto mediaDate = QFileInfo(path).lastModified();
+	REQUIRE(refresh.first().repair(profile.data()) == SidecarRepair::Result::Repaired);
+	REQUIRE(xmp.open(QFile::ReadOnly));
+	const QByteArray updated = xmp.readAll();
+	REQUIRE(updated.contains("refreshed 123"));
+	REQUIRE_FALSE(updated.contains("3x2"));
+	REQUIRE(updated.contains("firsttag"));
+	REQUIRE(updated.contains("secondtag"));
+	REQUIRE_FALSE(QFile::exists(sidecar + "_original"));
+	REQUIRE(QFileInfo(path).lastModified() == mediaDate);
 	QFile media(path);
 	REQUIRE(media.open(QFile::ReadOnly));
 	REQUIRE(media.readAll() == original.data());
@@ -142,18 +164,18 @@ TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
 
 	SECTION("A canceled scan publishes no partial list")
 	{
-		QPromise<QList<MissingSidecar>> promise;
+		QPromise<QList<SidecarRepair>> promise;
 		promise.start();
 		auto future = promise.future();
 		SECTION("Before selecting candidates")
 		{
 			future.cancel();
-			findMissingSidecars(promise, { { md5, path } }, dir.path(), {}, true);
+			findSidecarsToRepair(promise, { { md5, path } }, dir.path(), {}, true);
 		}
 
 		SECTION("After selecting candidates, before listing their directories")
 		{
-			const QMap<QString, MissingSidecar> candidates { { Exiftool::sidecarPath(path, true), { path, md5 } } };
+			const QMap<QString, SidecarRepair> candidates { { Exiftool::sidecarPath(path, true), { path, md5 } } };
 			future.cancel();
 			checkSidecarCandidates(promise, candidates, true);
 			REQUIRE(future.progressValue() == 0);
@@ -169,13 +191,33 @@ TEST_CASE("Sidecar scans can be canceled and ignore stale or unrelated files")
 		files.insert(md5, path);
 		files.insert(md5, dir.filePath("example.file.gif"));
 		files.insert(md5, dir.filePath("example.file.jpg"));
-		QPromise<QList<MissingSidecar>> promise;
+		QPromise<QList<SidecarRepair>> promise;
 		promise.start();
-		findMissingSidecars(promise, files, dir.path(), {}, true);
+		findSidecarsToRepair(promise, files, dir.path(), {}, true);
 		promise.finish();
 		const auto result = promise.future().result();
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.first().path == path);
+	}
+
+	SECTION("Updating existing sidecars still excludes directories and symbolic links")
+	{
+		const QString xmp = Exiftool::sidecarPath(path, true);
+		SECTION("Directory")
+		{
+			REQUIRE(QDir().mkdir(xmp));
+		}
+		#ifdef Q_OS_UNIX
+			SECTION("Symbolic link")
+			{
+				REQUIRE(QFile::link(path, xmp));
+			}
+		#endif
+		QPromise<QList<SidecarRepair>> promise;
+		promise.start();
+		findSidecarsToRepair(promise, { { md5, path } }, dir.path(), {}, true, true);
+		promise.finish();
+		REQUIRE(promise.future().result().isEmpty());
 	}
 }
 
@@ -194,9 +236,9 @@ TEST_CASE("A shared XMP name is ambiguous only while both media files exist")
 	const QStringList extensions { "jpg", "png" };
 	const QMultiHash<QString, QString> files { { "first", jpg }, { "second", png } };
 	const auto scan = [&]() {
-		QPromise<QList<MissingSidecar>> promise;
+		QPromise<QList<SidecarRepair>> promise;
 		promise.start();
-		findMissingSidecars(promise, files, dir.path(), extensions, true);
+		findSidecarsToRepair(promise, files, dir.path(), extensions, true);
 		promise.finish();
 		return promise.future().result();
 	};
@@ -224,9 +266,9 @@ TEST_CASE("Sidecar scans distinguish a missing folder from an empty folder")
 	QTemporaryDir dir;
 	REQUIRE(dir.isValid());
 	const bool exists = GENERATE(true, false);
-	QPromise<QList<MissingSidecar>> promise;
+	QPromise<QList<SidecarRepair>> promise;
 	promise.start();
-	findMissingSidecars(promise, {}, exists ? dir.path() : dir.filePath("missing"), {}, false);
+	findSidecarsToRepair(promise, {}, exists ? dir.path() : dir.filePath("missing"), {}, false);
 	promise.finish();
 	if (exists) {
 		REQUIRE(promise.future().resultCount() == 1);

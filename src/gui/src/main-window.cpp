@@ -92,7 +92,7 @@ void MainWindow::init(const QStringList &args, const QMap<QString, QString> &par
 	QApplication::instance()->setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 	ui->setupUi(this);
-	connect(ui->actionRepairMissingSidecars, &QAction::triggered, this, &MainWindow::repairMissingSidecars);
+	connect(ui->actionRepairSidecars, &QAction::triggered, this, &MainWindow::repairSidecars);
 
 	if (m_settings->value("Log/show", true).toBool()) {
 		m_logTab = new LogTab(this);
@@ -887,7 +887,7 @@ void MainWindow::renameExisting()
 	auto *win = new RenameExisting1(getSelectedSiteOrDefault(), m_profile, this);
 	win->show();
 }
-void MainWindow::repairMissingSidecars()
+void MainWindow::repairSidecars()
 {
 	QDialog dialog(this);
 	Ui::RepairSidecars form;
@@ -907,6 +907,7 @@ void MainWindow::repairMissingSidecars()
 		return;
 	}
 	const QString folder = QDir::fromNativeSeparators(form.lineFolder->text().trimmed());
+	const bool updateExisting = form.checkUpdateExistingSidecars->isChecked();
 
 	MetadataDatabase *database = m_profile->metadataDatabase();
 	if (!database || database->count() <= 0 || !m_profile->md5Database() || m_profile->md5Database()->count() <= 0) {
@@ -919,17 +920,17 @@ void MainWindow::repairMissingSidecars()
 		QMessageBox::warning(this, title, tr("Could not read the MD5 list."));
 		return;
 	}
-	QProgressDialog scan(tr("Checking for missing or empty XMP files..."), tr("Cancel"), 0, 0, this);
+	QProgressDialog scan(tr("Checking XMP files..."), tr("Cancel"), 0, 0, this);
 	scan.setWindowTitle(title);
 	scan.setAutoClose(false);
 	scan.setAutoReset(false);
-	QFutureWatcher<QList<MissingSidecar>> watcher;
+	QFutureWatcher<QList<SidecarRepair>> watcher;
 	connect(&watcher, &QFutureWatcherBase::progressRangeChanged, &scan, &QProgressDialog::setRange);
 	connect(&watcher, &QFutureWatcherBase::progressValueChanged, &scan, &QProgressDialog::setValue);
 	connect(&watcher, &QFutureWatcherBase::finished, &scan, &QDialog::accept);
 	const auto extensions = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
 	const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
-	watcher.setFuture(QtConcurrent::run(findMissingSidecars, files, folder, extensions, omitExtension));
+	watcher.setFuture(QtConcurrent::run(findSidecarsToRepair, files, folder, extensions, omitExtension, updateExisting));
 	if (scan.exec() != QDialog::Accepted) {
 		watcher.cancel();
 		return;
@@ -939,42 +940,47 @@ void MainWindow::repairMissingSidecars()
 		QMessageBox::warning(this, title, tr("Could not access the folder \"%1\".").arg(QDir::toNativeSeparators(folder)));
 		return;
 	}
-	const auto missing = watcher.result();
-	if (missing.isEmpty()) {
-		QMessageBox::information(this, title, tr("No missing or empty sidecars found for files in the MD5 list."));
+	const auto sidecars = watcher.result();
+	if (sidecars.isEmpty()) {
+		QMessageBox::information(this, title, updateExisting
+			? tr("No matching files found in the MD5 list for this folder.")
+			: tr("No missing or empty sidecars found for files in the MD5 list."));
 		return;
 	}
 	if (!m_profile->getExiftool().start()) {
 		QMessageBox::warning(this, title, tr("Could not start Exiftool."));
 		return;
 	}
-	const QString question = tr("Found %n missing or empty XMP file(s). Rebuild them using saved metadata and your current Exiftool settings?", "", missing.size());
-	if (QMessageBox::question(this, title, question) != QMessageBox::Yes) {
+	const QString question = updateExisting
+		? tr("Create or update %n XMP file(s) using saved metadata and your current Exiftool settings? This will overwrite existing sidecars regardless of age.", "", sidecars.size())
+		: tr("Found %n missing or empty XMP file(s). Rebuild them using saved metadata and your current Exiftool settings?", "", sidecars.size());
+	const auto defaultButton = updateExisting ? QMessageBox::No : QMessageBox::Yes;
+	if (QMessageBox::question(this, title, question, QMessageBox::Yes | QMessageBox::No, defaultButton) != QMessageBox::Yes) {
 		return;
 	}
 
-	QProgressDialog progress(tr("Repairing XMP files..."), tr("Cancel"), 0, missing.size(), this);
+	QProgressDialog progress(tr("Repairing XMP files..."), tr("Cancel"), 0, sidecars.size(), this);
 	progress.setWindowTitle(title);
 	progress.setWindowModality(Qt::WindowModal);
 	progress.setMinimumDuration(0);
 	int repaired = 0;
 	int skipped = 0;
 	int failed = 0;
-	for (const MissingSidecar &file : missing) {
+	for (const SidecarRepair &file : sidecars) {
 		progress.setValue(repaired + skipped + failed);
 		if (progress.wasCanceled()) {
 			break;
 		}
 		switch (file.repair(m_profile))
 		{
-			case MissingSidecar::Result::Repaired:
+			case SidecarRepair::Result::Repaired:
 				++repaired;
 				break;
-			case MissingSidecar::Result::Skipped:
+			case SidecarRepair::Result::Skipped:
 				log(QStringLiteral("Skipping sidecar repair for `%1`: no unambiguous source metadata or file no longer needs repair").arg(file.path));
 				++skipped;
 				break;
-			case MissingSidecar::Result::Failed:
+			case SidecarRepair::Result::Failed:
 				++failed;
 				break;
 		}

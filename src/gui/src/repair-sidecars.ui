@@ -7,11 +7,11 @@
     <x>0</x>
     <y>0</y>
     <width>400</width>
-    <height>120</height>
+    <height>150</height>
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Repair missing sidecars</string>
+   <string>Repair sidecars</string>
   </property>
   <layout class="QFormLayout" name="formLayout">
    <property name="fieldGrowthPolicy">
@@ -20,7 +20,7 @@
    <item row="0" column="0" colspan="2">
     <widget class="QLabel" name="labelDescription">
      <property name="text">
-      <string>Check this folder and its subfolders for missing or empty XMP files. You can review the count before repairing any files.</string>
+      <string>Repair missing or empty XMP files in this folder and its subfolders. You can review the count before making changes.</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>
@@ -41,6 +41,16 @@
     <widget class="QLineEdit" name="lineFolder"/>
    </item>
    <item row="2" column="0" colspan="2">
+    <widget class="QCheckBox" name="checkUpdateExistingSidecars">
+     <property name="text">
+      <string>Also update existing sidecars</string>
+     </property>
+     <property name="toolTip">
+      <string>Update all matching XMP files using saved metadata and your current Exiftool settings, regardless of age.</string>
+     </property>
+    </widget>
+   </item>
+   <item row="3" column="0" colspan="2">
     <layout class="QHBoxLayout" name="buttons">
      <item>
       <spacer name="spacer">

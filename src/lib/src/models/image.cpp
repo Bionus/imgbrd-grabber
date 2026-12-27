@@ -1001,7 +1001,7 @@ Image::ProcessedFile Image::convertFile(const QString &originalPath, QString &ex
  * Write the configured metadata (Windows properties and Exiftool) to the given file.
  *
  * @param downloadDate The date used for posts without a date.
- * @param sidecarOnly Whether to skip the metadata that can only be written into the file itself (Windows properties).
+ * @param sidecarOnly Whether to write just the XMP file and leave the media untouched.
  * @return Whether the metadata was written. A missing Exiftool is not an error, as it would otherwise be tried again forever.
  */
 bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly)
@@ -1041,8 +1041,6 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 				}
 			}
 		}
-	#else
-		Q_UNUSED(sidecarOnly)
 	#endif
 
 	const QStringList exiftoolExts = m_settings->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
@@ -1065,7 +1063,9 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 			};
 			const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
 			auto mode = sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError);
-			if (mode != Exiftool::SidecarFile::No && !metadataUpdatesEnabled()
+			if (sidecarOnly) {
+				mode = Exiftool::SidecarFile::Only;
+			} else if (mode != Exiftool::SidecarFile::No && !metadataUpdatesEnabled()
 				&& !needsSidecarRepair(QFileInfo(Exiftool::sidecarPath(path, omitExtension)))) {
 				if (mode == Exiftool::SidecarFile::Only) {
 					return ok;
@@ -1124,11 +1124,11 @@ bool Image::writesMetadataIntoFile(const QString &ext) const
  *
  * @param path The path of the existing file.
  * @param downloadDate The date used for posts without a date.
- * @param sidecarOnly Whether to only write the sidecar file.
+ * @param mode Whether to use the configured writers, repair a missing or empty XMP, or refresh any XMP.
  * @param mediaReplaced Set to true if the media was replaced, even if moving the sidecar then failed.
  * @return Whether the metadata was written and moved back.
  */
-bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly, bool &mediaReplaced)
+bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, MetadataMode mode, bool &mediaReplaced)
 {
 	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
 	if (!dir.isValid()) {
@@ -1152,13 +1152,14 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	};
 	const auto targetBefore = fileState(target);
 	const QFileInfo originalSidecar(sidecar);
-	const bool repair = needsSidecarRepair(originalSidecar);
-	if (sidecarOnly && !repair) {
+	const bool sidecarOnly = mode != MetadataMode::Configured;
+	const bool overwriteSidecar = sidecarOnly ? mode == MetadataMode::RefreshSidecar : metadataUpdatesEnabled();
+	if (sidecarOnly && !needsSidecarRepair(originalSidecar, overwriteSidecar)) {
 		return false;
 	}
-	const bool overwriteSidecar = !sidecarOnly && metadataUpdatesEnabled();
 
 	// Copy the media only for embedded writes. Rebuild empty XMPs from scratch.
+	const bool repair = needsSidecarRepair(originalSidecar);
 	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
 	if ((intoFile && !QFile::copy(path, workPath)) || (!repair && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
@@ -1297,10 +1298,10 @@ void Image::saveToMetadataDatabase(bool metadataWritten)
  *
  * @param path The path of the existing file.
  * @param useTemporaryDirectory Whether to write the metadata in the temporary directory, then move the files back.
- * @param sidecarOnly Whether to only write the sidecar file, leaving the file itself untouched.
+ * @param mode Sidecar repairs and refreshes leave the media and its dates unchanged.
  * @return Whether the file existed and its metadata was updated.
  */
-bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool sidecarOnly)
+bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, MetadataMode mode)
 {
 	if (!QFile::exists(path)) {
 		return false;
@@ -1334,10 +1335,11 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 	bool mediaReplaced = false;
 	// Rebuild empty sidecars in a clean working directory even without a configured temporary path.
 	const QFileInfo sidecar(onlySidecarPath(path));
+	const bool sidecarOnly = mode != MetadataMode::Configured;
 	const bool stage = sidecarOnly || useTemporaryDirectory || (sidecar.isFile() && needsSidecarRepair(sidecar));
 	const bool ok = stage
-		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly, mediaReplaced)
-		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
+		? writeMetadataInTemporaryDirectory(path, previousDate, mode, mediaReplaced)
+		: writeMetadata(path, getExtension(path), previousDate);
 	// Other registered copies may have been resized differently.
 	if (size() != postSize) {
 		setSize(postSize, Size::Full);

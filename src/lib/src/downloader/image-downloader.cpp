@@ -402,12 +402,13 @@ ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QS
 	}
 
 	bool ok = true;
+	const auto mode = sidecarOnly ? Image::MetadataMode::RepairSidecar : Image::MetadataMode::Configured;
 	for (const QString &path : toUpdate) {
 		const QString sidecar = m_image->onlySidecarPath(path);
 		if (!sidecar.isEmpty() && needsSidecarRepair(QFileInfo(sidecar))) {
 			log(QStringLiteral("Repairing the missing or empty sidecar file of `%1`").arg(path), Logger::Info);
 		}
-		if (!m_image->updateMetadata(path, useTemporaryDirectory(), sidecarOnly)) {
+		if (!m_image->updateMetadata(path, useTemporaryDirectory(), mode)) {
 			log(QStringLiteral("Could not update the metadata of `%1`").arg(path), Logger::Warning);
 			ok = false;
 		}

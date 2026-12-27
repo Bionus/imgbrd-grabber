@@ -19,10 +19,11 @@ class Profile;
 	static constexpr auto SidecarCaseSensitivity = Qt::CaseSensitive;
 #endif
 
-struct MissingSidecar
+struct SidecarRepair
 {
 	QString path;
 	QString md5;
+	bool updateExisting = false;
 
 	enum class Result
 	{
@@ -34,12 +35,12 @@ struct MissingSidecar
 };
 
 bool hasSharedSidecar(const QString &path, const QStringList &extensions);
-bool needsSidecarRepair(const QFileInfo &sidecar);
+bool needsSidecarRepair(const QFileInfo &sidecar, bool updateExisting = false);
 
 // Check the selected files in sidecar path order so each directory is listed once.
-void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap<QString, MissingSidecar> &candidates, bool omitExtension);
+void checkSidecarCandidates(QPromise<QList<SidecarRepair>> &promise, const QMap<QString, SidecarRepair> &candidates, bool omitExtension);
 
 // A successful scan returns one list, possibly empty. An inaccessible folder produces no result.
-void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension);
+void findSidecarsToRepair(QPromise<QList<SidecarRepair>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension, bool updateExisting = false);
 
 #endif // SIDECAR_REPAIR_H

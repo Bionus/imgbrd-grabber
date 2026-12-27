@@ -301,7 +301,7 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 	SECTION("A sidecar created after scanning wins over repair")
 	{
 		REQUIRE(QFile::copy(file, sidecar));
-		REQUIRE_FALSE(image->updateMetadata(file, true, true));
+		REQUIRE_FALSE(image->updateMetadata(file, true, Image::MetadataMode::RepairSidecar));
 		REQUIRE(QFileInfo(sidecar).size() == QFileInfo(file).size());
 	}
 
@@ -412,7 +412,7 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 			SECTION("No sidecar was written")
 			{
 				install(":");
-				REQUIRE_FALSE(image->updateMetadata(file, true, true));
+				REQUIRE_FALSE(image->updateMetadata(file, true, Image::MetadataMode::RepairSidecar));
 			}
 
 			SECTION("An enabled metadata update overwrites a late XMP even when conversion overwrites are off")
@@ -434,6 +434,19 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 				install(": > \"$output\"");
 				REQUIRE_FALSE(image->updateMetadata(file, true));
 				REQUIRE(QDir(dir.path()).entryList({ "metadata-*" }, QDir::Dirs).size() == 1);
+			}
+
+			SECTION("A failed manual refresh preserves the existing sidecar")
+			{
+				settings->setValue("Save/MetadataUpdateExisting", false);
+				REQUIRE(writeFile(sidecar, "previous XMP"));
+				install(": > \"$output\"");
+				REQUIRE_FALSE(image->updateMetadata(file, true, Image::MetadataMode::RefreshSidecar));
+				QFile result(sidecar);
+				REQUIRE(result.open(QIODevice::ReadOnly));
+				REQUIRE(result.readAll() == "previous XMP");
+				result.close();
+				REQUIRE(QFile::remove(sidecar));
 			}
 
 			SECTION("A different program changed the destination while writing")

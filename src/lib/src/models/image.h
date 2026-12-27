@@ -122,11 +122,18 @@ class Image : public QObject, public Downloadable
 		QString postSaveProcessed(const QString &path, Size size, SaveResult result, bool addMd5, bool startCommands, int count);
 
 		// Metadata
+		enum class MetadataMode
+		{
+			Configured,
+			RepairSidecar,
+			RefreshSidecar,
+		};
+
 		void restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination = {});
 		void clearMetadataMd5();
 		bool matchesFile(const QString &path) const;
 		bool metadataUpdatesEnabled() const;
-		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
+		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, MetadataMode mode = MetadataMode::Configured);
 		bool needsMetadataDetails() const;
 		void saveToMetadataDatabase(bool metadataWritten = true);
 		QString onlySidecarPath(const QString &path) const;
@@ -157,7 +164,7 @@ class Image : public QObject, public Downloadable
 		ProcessedFile convertFile(const QString &path, QString &ext, const QString &destination = QString());
 		bool writeMetadata(const QString &path, const QString &ext, const QDateTime &downloadDate, bool sidecarOnly = false);
 		bool writesMetadataIntoFile(const QString &ext) const;
-		bool writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, bool sidecarOnly, bool &mediaReplaced);
+		bool writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, MetadataMode mode, bool &mediaReplaced);
 
 	public slots:
 		void loadDetails(bool rateLimit = false);

@@ -63,13 +63,13 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 	return false;
 }
 
-bool needsSidecarRepair(const QFileInfo &sidecar)
+bool needsSidecarRepair(const QFileInfo &sidecar, bool updateExisting)
 {
-	return !sidecar.isSymbolicLink() && (!sidecar.exists() || (sidecar.isFile() && sidecar.size() == 0));
+	return !sidecar.isSymbolicLink() && (!sidecar.exists() || (sidecar.isFile() && (updateExisting || sidecar.size() == 0)));
 }
 
 // Work on a snapshot so the scanner never accesses the profile's database connections.
-void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension)
+void findSidecarsToRepair(QPromise<QList<SidecarRepair>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension, bool updateExisting)
 {
 	const QFileInfo root(folder);
 	if (!root.isDir() || !root.isReadable()) {
@@ -86,7 +86,7 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 		const auto sensitivity = Qt::CaseSensitive;
 	#endif
 
-	QMap<QString, MissingSidecar> candidates;
+	QMap<QString, SidecarRepair> candidates;
 	for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
 		if (promise.isCanceled()) {
 			return;
@@ -103,9 +103,9 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 		const QString key = SidecarCaseSensitivity == Qt::CaseInsensitive ? sidecar.toCaseFolded() : sidecar;
 		auto found = candidates.find(key);
 		if (found == candidates.end()) {
-			candidates.insert(key, { path, it.key() });
+			candidates.insert(key, { path, it.key(), updateExisting });
 		} else if (!QFileInfo(found->path).isFile()) {
-			*found = { path, it.key() };
+			*found = { path, it.key(), updateExisting };
 		} else if (found->md5 != it.key() && QFileInfo(path).isFile()) {
 			found->md5.clear();
 		}
@@ -114,12 +114,12 @@ void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiH
 	checkSidecarCandidates(promise, candidates, omitExtension);
 }
 
-void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap<QString, MissingSidecar> &candidates, bool omitExtension)
+void checkSidecarCandidates(QPromise<QList<SidecarRepair>> &promise, const QMap<QString, SidecarRepair> &candidates, bool omitExtension)
 {
 	// Reuse the directory listing to avoid a network round trip per existing sidecar.
 	QString directory;
 	QSet<QString> sidecars;
-	QList<MissingSidecar> missing;
+	QList<SidecarRepair> repairs;
 	int current = 0;
 	promise.setProgressRange(0, candidates.size());
 	for (auto it = candidates.constBegin(); it != candidates.constEnd(); ++it) {
@@ -128,7 +128,7 @@ void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap
 		}
 		promise.setProgressValue(++current);
 		const QFileInfo sidecar(Exiftool::sidecarPath(it->path, omitExtension));
-		if (directory != sidecar.path()) {
+		if (!it->updateExisting && directory != sidecar.path()) {
 			directory = sidecar.path();
 			sidecars.clear();
 			const auto entries = QDir(directory).entryInfoList({ "*.xmp" }, QDir::Files | QDir::Hidden, QDir::NoSort);
@@ -138,14 +138,14 @@ void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap
 				}
 			}
 		}
-		if (!sidecars.contains(sidecar.fileName()) && needsSidecarRepair(sidecar) && QFileInfo(it->path).isFile()) {
-			missing.append(it.value());
+		if (!sidecars.contains(sidecar.fileName()) && needsSidecarRepair(sidecar, it->updateExisting) && QFileInfo(it->path).isFile()) {
+			repairs.append(it.value());
 		}
 	}
-	promise.addResult(missing);
+	promise.addResult(repairs);
 }
 
-MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
+SidecarRepair::Result SidecarRepair::repair(Profile *profile) const
 {
 	MetadataDatabase *database = profile->metadataDatabase();
 	QSettings *settings = profile->getSettings();
@@ -189,10 +189,11 @@ MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
 		Image image(site, details, {}, data, profile);
 		image.setTags(tags);
 		const QString sidecar = image.onlySidecarPath(path);
-		if (sidecar.isEmpty() || !needsSidecarRepair(QFileInfo(sidecar)) || !file.isFile()) {
+		if (sidecar.isEmpty() || !needsSidecarRepair(QFileInfo(sidecar), updateExisting) || !file.isFile()) {
 			return Result::Skipped;
 		}
-		if (!image.updateMetadata(path, true, true)) {
+		const auto mode = updateExisting ? Image::MetadataMode::RefreshSidecar : Image::MetadataMode::RepairSidecar;
+		if (!image.updateMetadata(path, true, mode)) {
 			log(QStringLiteral("Could not repair the sidecar file of `%1`").arg(path), Logger::Warning);
 			return Result::Failed;
 		}

@@ -63,15 +63,19 @@ By default, Grabber will use your filename to generate the sidecar file, appendi
 
 
 
-## Repair missing sidecars
+## Repair sidecars
 
-Choose **Tools > Repair missing sidecars**. The **Folder** field starts with your save folder. You can paste a different path without changing your save settings. Click **Start** to check that folder and its subfolders without running another search.
+Choose **Tools > Repair sidecars**. The **Folder** field starts with your save folder. You can paste a different path without changing your save settings.
 
 Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
 
-Grabber counts missing and empty (zero-byte) XMP files and asks you to confirm the repair. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
+By default, Grabber repairs missing and empty XMP files. Select **Also update existing sidecars** to refresh every matching XMP, regardless of age. This works even when **Update the metadata of existing files** is off. The checkbox starts unchecked each time you open the dialog.
 
-The tool leaves the media and non-empty sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
+Click **Start** to scan the folder and its subfolders. Grabber shows the count and asks for confirmation before writing. It uses your current Exiftool properties and the metadata saved for each MD5, without fetching posts again. Updating an existing XMP can overwrite manual edits to those properties.
+
+The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
+
+The tool leaves the media and its dates unchanged. It skips symbolic links to XMP files, ambiguous MD5 records and files without usable metadata. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. You can cancel and run it again later.
 
 
 ## Updating metadata of existing files
@@ -91,7 +95,7 @@ When the metadata database is enabled, the viewer checks the file before using i
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
-With **Only sidecar**, Grabber checks the XMP when it finds existing media. It rebuilds a missing or empty XMP even when updates to existing files are off. A repair leaves the media and any non-empty XMP alone.
+With **Only sidecar**, Grabber checks the XMP when it finds existing media. It rebuilds a missing or empty XMP even when updates to existing files are off. This automatic repair leaves the media and any non-empty XMP alone.
 
 When **Update the metadata of existing files** is on, a metadata update replaces the XMP even if another program wrote it during the transfer. The overwrite settings for media conversion do not affect XMP files.
 
@@ -120,7 +124,7 @@ This lets Grabber resolve `%md5%` filenames without downloading the image again,
 
 If the file is in another location, your [duplicate file settings](duplicate-files.md) still apply. **Save** downloads a new copy, **Copy** uses the local file and **Don't save** skips it. If the website replaces an image under the same post ID and gallery position, Grabber may keep using the previous version until it learns of the change.
 
-Metadata templates and **Repair missing sidecars** can use `%gallery.id%`, `%gallery.name%`, `%gallery.date%`, `%gallery.position%` and `%gallery.count%` when available. The position starts at 1. The gallery date keeps its original UTC offset, so `%gallery.date:format=yyyy%/%gallery.date:format=MM%` gives the same year and month during offline repair. A missing gallery date stays empty.
+Metadata templates and **Repair sidecars** can use `%gallery.id%`, `%gallery.name%`, `%gallery.date%`, `%gallery.position%` and `%gallery.count%` when available. The position starts at 1. The gallery date keeps its original UTC offset, so `%gallery.date:format=yyyy%/%gallery.date:format=MM%` gives the same year and month during offline repair. A missing gallery date stays empty.
 
 Grabber adds the gallery columns to existing databases automatically. When a later download finds the same file, website and post with more gallery information, Grabber fills in the missing fields even if it skips the file or the post is too old to refresh. This step leaves the media, existing XMP files and other post data alone. It uses the gallery information available during the download and makes no extra requests.
 
