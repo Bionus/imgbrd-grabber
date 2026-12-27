@@ -1066,7 +1066,7 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 			if (sidecarOnly) {
 				mode = Exiftool::SidecarFile::Only;
 			} else if (mode != Exiftool::SidecarFile::No && !metadataUpdatesEnabled()
-				&& !needsSidecarRepair(QFileInfo(Exiftool::sidecarPath(path, omitExtension)))) {
+					   && !needsSidecarRepair(QFileInfo(Exiftool::sidecarPath(path, omitExtension)))) {
 				if (mode == Exiftool::SidecarFile::Only) {
 					return ok;
 				}
