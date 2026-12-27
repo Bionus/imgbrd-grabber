@@ -78,7 +78,9 @@ bool prepareNewFile(const QString &sourcePath, const QString &destination, QTemp
 {
 	// The final rename must stay on the destination filesystem, even if the
 	// configured work directory is on a different drive.
-	output.setFileTemplate(QFileInfo(destination).dir().filePath(".grabber-XXXXXX"));
+	// Use a short unique name even when the final name is near the length limit.
+	const QFileInfo target(destination);
+	output.setFileTemplate(target.dir().filePath(".grabber-XXXXXX." + target.suffix() + ".tmp"));
 	QFile source(sourcePath);
 	if (!source.open(QIODevice::ReadOnly) || !output.open() || !transferFile(source, output)) {
 		return false;

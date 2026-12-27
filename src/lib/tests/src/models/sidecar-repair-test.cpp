@@ -15,7 +15,7 @@
 #include "source-helpers.h"
 
 
-TEST_CASE("Repair missing sidecars")
+TEST_CASE("Repair missing and empty sidecars")
 {
 	setupSource("Danbooru (2.0)");
 	setupSite("Danbooru (2.0)", "danbooru.donmai.us");
@@ -43,6 +43,11 @@ TEST_CASE("Repair missing sidecars")
 
 	const bool omitExtension = GENERATE(true, false);
 	const QString sidecar = Exiftool::sidecarPath(path, omitExtension);
+	const bool empty = GENERATE(true, false);
+	CAPTURE(omitExtension, empty);
+	if (empty) {
+		REQUIRE(QFile(sidecar).open(QFile::WriteOnly));
+	}
 	const auto scan = [&]() {
 		QPromise<QList<MissingSidecar>> promise;
 		promise.start();
@@ -75,7 +80,7 @@ TEST_CASE("Repair missing sidecars")
 	settings->setValue("value", "%gallery.name% %gallery.id% %gallery.date:format=yyyy-MM% %gallery.position:length=3%-%gallery.count:length=3%");
 	settings->endArray();
 	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
-	REQUIRE_FALSE(QFile::exists(sidecar));
+	REQUIRE(QFile::exists(sidecar) == empty);
 
 	if (Exiftool::version().isEmpty()) {
 		SKIP("Exiftool is not installed");
@@ -99,7 +104,7 @@ TEST_CASE("Repair missing sidecars")
 	REQUIRE(QFile(sibling).open(QFile::WriteOnly));
 	if (omitExtension) {
 		REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Skipped);
-		REQUIRE_FALSE(QFile::exists(sidecar));
+		REQUIRE(QFile::exists(sidecar) == empty);
 		REQUIRE(QFile::remove(sibling));
 	}
 	REQUIRE(missing.first().repair(profile.data()) == MissingSidecar::Result::Repaired);

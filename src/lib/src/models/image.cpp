@@ -1145,14 +1145,16 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	};
 	const auto targetBefore = fileState(target);
 	const auto targetSidecarBefore = fileState(sidecar);
-	const bool sidecarExisted = QFile::exists(sidecar);
-	if (sidecarOnly && sidecarExisted) {
+	const QFileInfo originalSidecar(sidecar);
+	const bool sidecarExisted = originalSidecar.exists();
+	const bool repair = needsSidecarRepair(originalSidecar);
+	if (sidecarOnly && !repair) {
 		return false;
 	}
 
-	// Only copy the file itself if its metadata can be written into it, as files can be large
+	// Copy the media only for embedded writes. Rebuild empty XMPs from scratch.
 	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
-	if ((intoFile && !QFile::copy(path, workPath)) || (sidecarExisted && !QFile::copy(sidecar, workSidecar))) {
+	if ((intoFile && !QFile::copy(path, workPath)) || (sidecarExisted && !repair && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
@@ -1175,7 +1177,7 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	// filesystem. Stage both transfers before committing either one.
 	const bool changedMedia = intoFile && fileState(workPath) != fileBefore;
 	const bool changedSidecar = fileState(workSidecar) != sidecarBefore;
-	if (sidecarOnly && (!written || !changedSidecar)) {
+	if ((sidecarOnly || (sidecarExisted && repair && !onlySidecarPath(path).isEmpty())) && (!written || !changedSidecar)) {
 		return false;
 	}
 
@@ -1316,8 +1318,10 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 		const QDateTime previousBirth = before.birthTime();
 	#endif
 	bool mediaReplaced = false;
-	// A repair must never overwrite a sidecar created while Exiftool is running.
-	const bool ok = (sidecarOnly || useTemporaryDirectory)
+	// Rebuild empty sidecars in a clean working directory even without a configured temporary path.
+	const QFileInfo sidecar(onlySidecarPath(path));
+	const bool stage = sidecarOnly || useTemporaryDirectory || (sidecar.isFile() && needsSidecarRepair(sidecar));
+	const bool ok = stage
 		? writeMetadataInTemporaryDirectory(path, previousDate, sidecarOnly, mediaReplaced)
 		: writeMetadata(path, getExtension(path), previousDate, sidecarOnly);
 	// Other registered copies may have been resized differently.
@@ -1326,7 +1330,7 @@ bool Image::updateMetadata(const QString &path, bool useTemporaryDirectory, bool
 	}
 
 	// A rejected staged write must not change the timestamp of a concurrent edit.
-	if (sidecarOnly || (useTemporaryDirectory && !ok && !mediaReplaced) || !QFile::exists(path)) {
+	if (sidecarOnly || (stage && !ok && !mediaReplaced) || !QFile::exists(path)) {
 		return ok;
 	}
 

@@ -1,6 +1,7 @@
 #ifndef STAGED_METADATA_H
 #define STAGED_METADATA_H
 
+#include <QDateTime>
 #include <QSaveFile>
 #include <QTemporaryFile>
 
@@ -13,6 +14,7 @@ class StagedMetadata
 {
 	public:
 		explicit StagedMetadata(QTemporaryDir &directory);
+		~StagedMetadata();
 		bool prepareMedia(const QString &source, const QString &target);
 		bool prepareSidecar(const QString &source, const QString &target, bool replace);
 		bool commit(bool &mediaReplaced);
@@ -23,8 +25,11 @@ class StagedMetadata
 		QTemporaryDir &m_directory;
 		QString m_mediaSource;
 		QString m_sidecarSource;
+		QString m_sidecarTarget;
+		QString m_replacement;
+		qint64 m_originalSize = 0;
+		QDateTime m_originalModified;
 		QSaveFile m_media;
-		QSaveFile m_sidecar;
 		QTemporaryFile m_newSidecar;
 };
 

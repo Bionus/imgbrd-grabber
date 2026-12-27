@@ -919,7 +919,7 @@ void MainWindow::repairMissingSidecars()
 		QMessageBox::warning(this, title, tr("Could not read the MD5 list."));
 		return;
 	}
-	QProgressDialog scan(tr("Checking for missing XMP files..."), tr("Cancel"), 0, 0, this);
+	QProgressDialog scan(tr("Checking for missing or empty XMP files..."), tr("Cancel"), 0, 0, this);
 	scan.setWindowTitle(title);
 	scan.setAutoClose(false);
 	scan.setAutoReset(false);
@@ -941,19 +941,19 @@ void MainWindow::repairMissingSidecars()
 	}
 	const auto missing = watcher.result();
 	if (missing.isEmpty()) {
-		QMessageBox::information(this, title, tr("No missing sidecars found for files in the MD5 list."));
+		QMessageBox::information(this, title, tr("No missing or empty sidecars found for files in the MD5 list."));
 		return;
 	}
 	if (!m_profile->getExiftool().start()) {
 		QMessageBox::warning(this, title, tr("Could not start Exiftool."));
 		return;
 	}
-	const QString question = tr("Found %n missing XMP file(s). Create them using saved metadata and your current Exiftool settings?", "", missing.size());
+	const QString question = tr("Found %n missing or empty XMP file(s). Rebuild them using saved metadata and your current Exiftool settings?", "", missing.size());
 	if (QMessageBox::question(this, title, question) != QMessageBox::Yes) {
 		return;
 	}
 
-	QProgressDialog progress(tr("Creating missing XMP files..."), tr("Cancel"), 0, missing.size(), this);
+	QProgressDialog progress(tr("Repairing XMP files..."), tr("Cancel"), 0, missing.size(), this);
 	progress.setWindowTitle(title);
 	progress.setWindowModality(Qt::WindowModal);
 	progress.setMinimumDuration(0);

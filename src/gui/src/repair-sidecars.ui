@@ -20,7 +20,7 @@
    <item row="0" column="0" colspan="2">
     <widget class="QLabel" name="labelDescription">
      <property name="text">
-      <string>Check this folder and its subfolders for missing XMP files. You can review the count before creating any files.</string>
+      <string>Check this folder and its subfolders for missing or empty XMP files. You can review the count before repairing any files.</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>

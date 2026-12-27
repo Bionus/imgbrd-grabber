@@ -960,15 +960,15 @@ TEST_CASE("ImageDownloader")
 			profile->addMd5("1bc29b36f623ba82aaf6724fd3b16718", path);
 		};
 
-		SECTION("Missing sidecar files are always repaired when only writing metadata to sidecar files")
+		SECTION("Missing or empty sidecars are repaired in sidecar-only mode")
 		{
 			// Even without the metadata database nor updating existing files
 			settings->setValue("Save/MetadataDatabase", false);
 			settings->setValue("Save/MetadataUpdateExisting", false);
 
 			const QString mode = GENERATE(QString("only"), QString("on_error"), QString("both"));
-			const bool sidecarExists = GENERATE(false, true);
-			CAPTURE(mode, sidecarExists);
+			const auto state = GENERATE(QString("missing"), QString("empty"), QString("populated"));
+			CAPTURE(mode, state);
 			settings->setValue("Save/MetadataExiftoolSidecar", mode);
 
 			auto img = createImage(profile, site);
@@ -976,20 +976,21 @@ TEST_CASE("ImageDownloader")
 			const QString dest = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
 			const QString sidecar = dest + ".xmp";
 			createExisting(dest);
-			if (sidecarExists) {
-				QFile file(sidecar);
-				REQUIRE(file.open(QFile::WriteOnly));
-				file.close();
+			if (state != "missing") {
+				REQUIRE(writeFile(sidecar, state == "empty" ? "" : "existing"));
 			}
 
 			ImageDownloader downloader(profile, img, "existing.jpg", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 			assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk }}, true);
 
 			// The metadata needs the copyright, so details are only loaded when repairing the sidecar
-			const bool shouldRepair = mode == "only" && !sidecarExists;
+			const bool shouldRepair = mode == "only" && state != "populated";
 			REQUIRE(detailsSpy.count() == (shouldRepair ? 1 : 0));
 			if (shouldRepair && !Exiftool::version().isEmpty()) {
-				REQUIRE(QFile::exists(sidecar));
+				REQUIRE(QFileInfo(sidecar).size() > 0);
+			} else if (!shouldRepair) {
+				REQUIRE(QFile::exists(sidecar) == (state != "missing"));
+				REQUIRE(QFileInfo(sidecar).size() == (state == "populated" ? 8 : 0));
 			}
 
 			QFile::remove(sidecar);
@@ -1047,7 +1048,7 @@ TEST_CASE("ImageDownloader")
 			const QString duplicate = QDir::toNativeSeparators(dir.filePath("duplicate.png"));
 			REQUIRE(QFile::copy("tests/resources/image_1x1.png", dest));
 			REQUIRE(QFile::copy(dest, duplicate));
-			REQUIRE(QFile(duplicate + ".xmp").open(QFile::WriteOnly));
+			REQUIRE(writeFile(duplicate + ".xmp", "existing"));
 
 			auto img = createImage(profile, site, true);
 			img->setSavePath(dest);
@@ -1131,6 +1132,50 @@ TEST_CASE("ImageDownloader")
 			REQUIRE(QFile::exists(duplicate));
 			REQUIRE(profile->metadataDatabase()->get(img->md5()).count() == 1);
 			QFile::remove(duplicate + ".xmp");
+		}
+
+		SECTION("An ignored MD5 duplicate updates an existing XMP and can rebuild it after a zero-byte write")
+		{
+			if (Exiftool::version().isEmpty()) {
+				SKIP("Exiftool is not installed");
+			}
+			QTemporaryDir dir;
+			REQUIRE(dir.isValid());
+			settings->setValue("tempPathOverride", dir.path());
+			settings->setValue("Save/md5DuplicatesSameDir", "ignore");
+			settings->setValue("Save/MetadataExiftoolSidecar", "only");
+			settings->setValue("Save/MetadataExiftoolSidecarNoExtension", true);
+			settings->setValue("Save/MetadataExiftool/1/key", "XMP:Publisher");
+			settings->setValue("Save/MetadataExiftool/1/value", "%websiteids:separator=;,unsafe%");
+			const QString media = QDir::toNativeSeparators(dir.filePath("image.png"));
+			const QString dest = QDir::toNativeSeparators(dir.filePath("image.jpg"));
+			const QString sidecar = dir.filePath("image.xmp");
+			createExisting(media);
+			const QString before = getFileMd5(media);
+			auto img = createImage(profile, site);
+			MetadataDatabaseEntry other;
+			other.md5 = img->md5();
+			other.website = "other.example";
+			other.id = "123";
+			REQUIRE(profile->metadataDatabase()->save(other));
+			REQUIRE(profile->getExiftool().start());
+			REQUIRE(profile->getExiftool().setMetadata(sidecar, {{ "XMP:Publisher", "other.example:123" }}, false, true, Exiftool::SidecarFile::No));
+
+			const auto update = [&]() {
+				ImageDownloader downloader(profile, img, QStringList { dest }, 1, false, false);
+				assertDownload(profile, img, &downloader, {{ dest, Image::Size::Full, Image::SaveResult::AlreadyExistsMd5 }}, false);
+				REQUIRE(getFileMd5(media) == before);
+				REQUIRE(profile->metadataDatabase()->get(img->md5()).size() == 2);
+				QFile xmp(sidecar);
+				REQUIRE(xmp.open(QFile::ReadOnly));
+				const auto data = xmp.readAll();
+				REQUIRE(data.contains("other.example:123"));
+				REQUIRE(data.contains(site->url().toUtf8() + ":7331"));
+			};
+			update();
+			REQUIRE(QFile::resize(sidecar, 0));
+			settings->setValue("Save/MetadataUpdateExisting", false);
+			update();
 		}
 
 		SECTION("Skip loading details for a previously recorded post when refresh is off")

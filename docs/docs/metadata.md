@@ -69,9 +69,9 @@ Choose **Tools > Repair missing sidecars**. The **Folder** field starts with you
 
 Grabber checks files in its MD5 list using the Exiftool extensions and sidecar naming option under **Options > Save > Metadata**. Enable the metadata database, select **Only sidecar** and configure at least one Exiftool property first.
 
-Grabber shows how many XMP files are missing before you confirm. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
+Grabber counts missing and empty (zero-byte) XMP files and asks you to confirm the repair. It uses your current Exiftool properties and the metadata saved for each MD5. The first stored post with a configured source supplies single-post tokens, including any saved gallery information. Merged tokens include all known sources. Grabber reads missing image dimensions from the local file when it can. Video dimensions may be unavailable. If your JavaScript template uses orientation, check that both `width` and `height` are positive first.
 
-The tool leaves the media and existing sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
+The tool leaves the media and non-empty sidecars alone. If filenames omit the original extension, it also checks for other eligible files that share the same sidecar name, including files outside the MD5 list. It skips files with ambiguous MD5 records or no usable metadata. You can cancel and run it again later.
 
 
 ## Updating metadata of existing files
@@ -91,7 +91,7 @@ When the metadata database is enabled, the viewer checks the file before using i
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
-When the sidecar files setting is "Only sidecar", the sidecar file holds all the metadata of the file. Grabber therefore always checks it when a file already exists, and writes it again if it is missing, even if updating the metadata of existing files is disabled. During repair, Grabber leaves the media alone. It writes the XMP in the working directory, then transfers it to a temporary file in the destination folder. Only after the transfer finishes does Grabber rename it to the final XMP name. If another program creates the sidecar first, Grabber keeps that copy.
+With **Only sidecar**, Grabber checks the XMP when it finds existing media. It rebuilds a missing or empty XMP even when updates to existing files are off. During repair, Grabber leaves the media alone. If another program creates the missing sidecar first, Grabber keeps that copy.
 
 For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
 
@@ -102,6 +102,8 @@ When you configure a **Temporary directory** in the Save settings, Grabber edits
 To replace an existing file, Grabber transfers the edited copy to a temporary file beside the destination. This requires space on the destination drive for both copies. Grabber checks the size and modification time of the original media and XMP again after the transfer. If either changed, it cancels the update. A failed transfer leaves the originals in place.
 
 Grabber replaces the media and XMP separately. If the second replacement fails, the media may already be updated. Check the error log for the path to the working copy in the temporary directory. Replacing a file requires the destination filesystem to support renaming over an existing file.
+
+For an XMP replacement, Grabber closes and verifies a temporary `.xmp.tmp` file in the destination folder before renaming it over the original. This lets network drives finish writing the file before the rename. Grabber checks the final XMP against the working copy. If the check fails, Grabber keeps the working copy and logs its location. With updates enabled, a new post remains eligible for retry.
 
 With the metadata database off, retrying a ugoira conversion from a saved ZIP only converts the animation. With the database on, Grabber writes metadata to the animation and records the post for offline repair if the ZIP matches a known MD5 for that post. This applies even when updates to existing files are off, because the animation is new. If you keep the ZIP, later metadata updates and missing-sidecar repairs check the converted animation against the registered MD5 before writing to it. Updating metadata does not run commands or write log files again.
 

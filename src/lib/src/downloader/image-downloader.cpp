@@ -309,11 +309,11 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 
 /**
  * Get the existing files among the given ones whose metadata should be updated.
- * That's all of them if updating metadata is enabled for this image, otherwise only those whose sidecar file is missing,
+ * That's all of them if updating metadata is enabled for this image, otherwise only those whose sidecar file is missing or empty,
  * when metadata is only written to sidecar files (as it then holds all of their metadata).
  *
  * @param paths The files to check.
- * @param sidecarOnly Set to whether only missing sidecar files should be written, leaving the files themselves untouched.
+ * @param sidecarOnly Set to whether only sidecars should be repaired, leaving the files themselves untouched.
  * @return The existing files to update.
  */
 QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *sidecarOnly) const
@@ -344,10 +344,10 @@ QStringList ImageDownloader::metadataToUpdate(const QStringList &paths, bool *si
 
 	QStringList ret;
 	for (const QString &path : existing) {
-		// Otherwise, only repair missing sidecar files
+		// Otherwise, only repair missing or empty sidecar files
 		if (!updateAll) {
 			const QString sidecar = m_image->onlySidecarPath(path);
-			if (sidecar.isEmpty() || QFile::exists(sidecar)) {
+			if (sidecar.isEmpty() || !needsSidecarRepair(QFileInfo(sidecar))) {
 				continue;
 			}
 		}
@@ -390,7 +390,7 @@ void ImageDownloader::fillMissingGallery(const QStringList &paths) const
 }
 
 /**
- * Update the metadata of the given existing files, if enabled in the settings or if their sidecar file is missing.
+ * Update the metadata of the given existing files, if enabled in the settings or if their sidecar file is missing or empty.
  */
 ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QStringList &paths)
 {
@@ -404,8 +404,8 @@ ImageDownloader::MetadataUpdate ImageDownloader::updateExistingMetadata(const QS
 	bool ok = true;
 	for (const QString &path : toUpdate) {
 		const QString sidecar = m_image->onlySidecarPath(path);
-		if (!sidecar.isEmpty() && !QFile::exists(sidecar)) {
-			log(QStringLiteral("Repairing the missing sidecar file of `%1`").arg(path), Logger::Info);
+		if (!sidecar.isEmpty() && needsSidecarRepair(QFileInfo(sidecar))) {
+			log(QStringLiteral("Repairing the missing or empty sidecar file of `%1`").arg(path), Logger::Info);
 		}
 		if (!m_image->updateMetadata(path, useTemporaryDirectory(), sidecarOnly)) {
 			log(QStringLiteral("Could not update the metadata of `%1`").arg(path), Logger::Warning);

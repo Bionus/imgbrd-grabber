@@ -63,6 +63,11 @@ bool hasSharedSidecar(const QString &path, const QStringList &extensions)
 	return false;
 }
 
+bool needsSidecarRepair(const QFileInfo &sidecar)
+{
+	return !sidecar.isSymbolicLink() && (!sidecar.exists() || (sidecar.isFile() && sidecar.size() == 0));
+}
+
 // Work on a snapshot so the scanner never accesses the profile's database connections.
 void findMissingSidecars(QPromise<QList<MissingSidecar>> &promise, const QMultiHash<QString, QString> &files, const QString &folder, const QStringList &extensions, bool omitExtension)
 {
@@ -125,10 +130,15 @@ void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap
 		const QFileInfo sidecar(Exiftool::sidecarPath(it->path, omitExtension));
 		if (directory != sidecar.path()) {
 			directory = sidecar.path();
-			const QStringList names = QDir(directory).entryList({ "*.xmp" }, QDir::Files | QDir::Hidden, QDir::NoSort);
-			sidecars = QSet<QString>(names.begin(), names.end());
+			sidecars.clear();
+			const auto entries = QDir(directory).entryInfoList({ "*.xmp" }, QDir::Files | QDir::Hidden, QDir::NoSort);
+			for (const QFileInfo &entry : entries) {
+				if (entry.size() > 0) {
+					sidecars.insert(entry.fileName());
+				}
+			}
 		}
-		if (!sidecars.contains(sidecar.fileName()) && !sidecar.exists() && QFileInfo(it->path).isFile()) {
+		if (!sidecars.contains(sidecar.fileName()) && needsSidecarRepair(sidecar) && QFileInfo(it->path).isFile()) {
 			missing.append(it.value());
 		}
 	}
@@ -179,14 +189,14 @@ MissingSidecar::Result MissingSidecar::repair(Profile *profile) const
 		Image image(site, details, {}, data, profile);
 		image.setTags(tags);
 		const QString sidecar = image.onlySidecarPath(path);
-		if (sidecar.isEmpty() || QFileInfo::exists(sidecar) || !file.isFile()) {
+		if (sidecar.isEmpty() || !needsSidecarRepair(QFileInfo(sidecar)) || !file.isFile()) {
 			return Result::Skipped;
 		}
 		if (!image.updateMetadata(path, true, true)) {
-			log(QStringLiteral("Could not repair the missing sidecar file of `%1`").arg(path), Logger::Warning);
+			log(QStringLiteral("Could not repair the sidecar file of `%1`").arg(path), Logger::Warning);
 			return Result::Failed;
 		}
-		log(QStringLiteral("Repaired missing sidecar file `%1`").arg(sidecar), Logger::Info);
+		log(QStringLiteral("Repaired sidecar file `%1`").arg(sidecar), Logger::Info);
 		return Result::Repaired;
 	}
 	return Result::Skipped;

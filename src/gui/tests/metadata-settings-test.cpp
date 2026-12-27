@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -219,11 +220,11 @@ TEST_CASE("Repair missing sidecars from the main window")
 			REQUIRE(messages.join("\n").contains("Could not access"));
 		}
 
-		SECTION("Leave existing sidecars alone")
+		SECTION("Leave non-empty sidecars alone")
 		{
-			REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
+			REQUIRE(QFile::copy(file, sidecar));
 			window.repairMissingSidecars();
-			REQUIRE(messages.join("\n").contains("No missing sidecars"));
+			REQUIRE(messages.join("\n").contains("No missing or empty sidecars"));
 		}
 
 		#ifdef Q_OS_UNIX
@@ -248,14 +249,19 @@ TEST_CASE("Repair missing sidecars from the main window")
 			entry.md5 = "6533cf0248229ac131607dcef46a74dd";
 			REQUIRE(profile->metadataDatabase()->save(entry));
 			profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
+			const bool empty = GENERATE(true, false);
+			if (empty) {
+				REQUIRE(QFile(sidecar).open(QIODevice::WriteOnly));
+			}
 			confirm = false;
 			window.repairMissingSidecars();
-			REQUIRE(messages.join("\n").contains("Create them"));
-			REQUIRE_FALSE(QFile::exists(sidecar));
+			REQUIRE(messages.join("\n").contains("missing or empty XMP"));
+			REQUIRE(QFile::exists(sidecar) == empty);
+			REQUIRE(QFileInfo(sidecar).size() == 0);
 
 			confirm = true;
 			window.repairMissingSidecars();
-			REQUIRE(QFile::exists(sidecar));
+			REQUIRE(QFileInfo(sidecar).size() > 0);
 			REQUIRE_FALSE(QFile::exists(Exiftool::sidecarPath(other, false)));
 			REQUIRE_FALSE(messages.isEmpty());
 			REQUIRE(messages.last() == "Repaired: 1\nSkipped: 1\nFailed: 0");
@@ -270,9 +276,9 @@ TEST_CASE("Repair missing sidecars from the main window")
 			REQUIRE(QFile::copy(file, other));
 			profile->addMd5(entry.md5, QDir::toNativeSeparators(other));
 			QObject::connect(&Logger::getInstance(), &Logger::newLog, &window, [&window](const QString &message) {
-				if (message.contains("Repaired missing sidecar file")) {
+				if (message.contains("Repaired sidecar file")) {
 					for (auto *progress : window.findChildren<QProgressDialog*>()) {
-						if (progress->labelText().contains("Creating missing XMP files")) {
+						if (progress->labelText().contains("Repairing XMP files")) {
 							progress->cancel();
 						}
 					}

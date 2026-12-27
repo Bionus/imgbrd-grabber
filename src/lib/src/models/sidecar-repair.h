@@ -8,6 +8,7 @@
 #include <QStringList>
 
 
+class QFileInfo;
 class Profile;
 
 // Keep the original spelling for file operations and compare names conservatively
@@ -33,6 +34,7 @@ struct MissingSidecar
 };
 
 bool hasSharedSidecar(const QString &path, const QStringList &extensions);
+bool needsSidecarRepair(const QFileInfo &sidecar);
 
 // Check the selected files in sidecar path order so each directory is listed once.
 void checkSidecarCandidates(QPromise<QList<MissingSidecar>> &promise, const QMap<QString, MissingSidecar> &candidates, bool omitExtension);
