@@ -108,6 +108,9 @@ jobs:
           sudo apt update
           sudo apt install libpulse-dev lcov libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxkbcommon-x11-0
 
+      - name: Install FFmpeg for the WebM conversion test
+        run: sudo apt install -y ffmpeg
+
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
