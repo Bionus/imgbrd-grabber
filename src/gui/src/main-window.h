@@ -125,7 +125,7 @@ class MainWindow : public QMainWindow
 		FavoritesTab *m_favoritesTab;
 		DownloadsTab *m_downloadsTab;
 		MonitorsTab *m_monitorsTab;
-		LogTab *m_logTab;
+		LogTab *m_logTab = nullptr;
 		bool m_restore;
 		QList<Tag> m_currentTags;
 		QStack<QJsonObject> m_closedTabs;

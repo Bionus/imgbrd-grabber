@@ -86,7 +86,7 @@ void MainWindow::init(const QStringList &args, const QMap<QString, QString> &par
 	ui->setupUi(this);
 
 	if (m_settings->value("Log/show", true).toBool()) {
-		m_logTab = new LogTab(this);
+		m_logTab = new LogTab(m_settings, this);
 		ui->tabWidget->addTab(m_logTab, m_logTab->windowTitle());
 		connect(m_logTab, &QWidget::windowTitleChanged, this, &MainWindow::tabTitleChanged);
 	}
@@ -809,6 +809,10 @@ void MainWindow::options()
 
 void MainWindow::optionsClosed()
 {
+	if (m_logTab != nullptr) {
+		m_logTab->applySettings(m_settings);
+	}
+
 	for (SearchTab *tab : qAsConst(m_tabs)) {
 		tab->optionsChanged();
 		tab->updateCheckboxes();

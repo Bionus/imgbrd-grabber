@@ -1,20 +1,19 @@
 #include "tabs/log-tab.h"
 #include <QDesktopServices>
-#include <QDir>
 #include <QFile>
-#include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
+#include <QUrl>
 #include <ui_log-tab.h>
-#include "functions.h"
-#include "helpers.h"
 #include "logger.h"
 #include "utils/logging.h"
 
 
-LogTab::LogTab(QWidget *parent)
+LogTab::LogTab(const QSettings *settings, QWidget *parent)
 	: QWidget(parent), ui(new Ui::LogTab)
 {
 	ui->setupUi(this);
+	applySettings(settings);
 
 	// Load already written log
 	QFile logFile(Logger::getInstance().logFile());
@@ -34,6 +33,19 @@ LogTab::~LogTab()
 	delete ui;
 }
 
+int LogTab::shownEntries(const QSettings *settings)
+{
+	constexpr int defaultLimit = 5000;
+	bool ok;
+	const int limit = settings->value("Log/shownEntries").toInt(&ok);
+	return ok && limit >= 0 ? limit : defaultLimit;
+}
+
+void LogTab::applySettings(const QSettings *settings)
+{
+	ui->labelLog->setMaximumBlockCount(shownEntries(settings));
+}
+
 void LogTab::write(const QString &msg)
 {
 	ui->labelLog->appendHtml(logToHtml(msg));
@@ -42,23 +54,17 @@ void LogTab::write(const QString &msg)
 
 void LogTab::clear()
 {
-	QFile logFile(Logger::getInstance().logFile());
-	if (logFile.open(QFile::WriteOnly | QFile::Text)) {
-		logFile.resize(0);
-		logFile.close();
-	}
-
 	ui->labelLog->clear();
 }
 
 void LogTab::open()
 {
-	QDesktopServices::openUrl("file:///" + Logger::getInstance().logFile());
+	QDesktopServices::openUrl(QUrl::fromLocalFile(Logger::getInstance().logFile()));
 }
 
 void LogTab::openDir()
 {
-	showInGraphicalShell(Logger::getInstance().logDirectory());
+	QDesktopServices::openUrl(QUrl::fromLocalFile(Logger::getInstance().logDirectory()));
 }
 
 void LogTab::changeEvent(QEvent *event)

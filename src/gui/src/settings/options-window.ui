@@ -5411,6 +5411,29 @@
           </property>
          </widget>
         </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="labelLogShownEntries">
+          <property name="text">
+           <string>Shown entries</string>
+          </property>
+          <property name="buddy">
+           <cstring>spinLogShownEntries</cstring>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QSpinBox" name="spinLogShownEntries">
+          <property name="toolTip">
+           <string>Keep the most recent entries in the Log tab. Set to 0 for unlimited history. The log file is unaffected.</string>
+          </property>
+          <property name="specialValueText">
+           <string>Unlimited</string>
+          </property>
+          <property name="maximum">
+           <number>2147483647</number>
+          </property>
+         </widget>
+        </item>
        </layout>
       </widget>
       <widget class="QWidget" name="pageBlacklist">
@@ -6229,6 +6252,7 @@
   <tabstop>spinVerticalMargins</tabstop>
   <tabstop>spinBorders</tabstop>
   <tabstop>checkShowLog</tabstop>
+  <tabstop>spinLogShownEntries</tabstop>
   <tabstop>textBlacklist</tabstop>
   <tabstop>checkHideBlacklisted</tabstop>
   <tabstop>checkDownloadBlacklisted</tabstop>
