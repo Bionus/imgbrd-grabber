@@ -289,8 +289,25 @@ void PageApi::parseActual()
 	for (const Tag &tag : qAsConst(page.tags)) {
 		m_tags.append(tag);
 	}
+	if (isGallery) {
+		// Fill the gallery image count if it was not returned with the gallery in the search results
+		if (page.imageCount > 0 && m_query.gallery->galleryCount() <= 0) {
+			m_query.gallery->setGalleryCount(page.imageCount);
+		}
+
+		// Link images to their gallery before filtering them, so that post-filters can use the gallery tokens
+		for (const QSharedPointer<Image> &img : qAsConst(page.images)) {
+			if (!img.isNull()) {
+				img->setParentGallery(m_query.gallery);
+			}
+		}
+	}
 	for (const QSharedPointer<Image> &img : qAsConst(page.images)) {
 		addImage(img);
+	}
+	// Some gallery endpoints return all the images at once, regardless of the requested page
+	if (isGallery && page.pageCount < 0 && !page.urlNextPage.isValid() && m_page == 1 && page.imageCount > 0 && page.images.count() >= page.imageCount) {
+		page.pageCount = 1;
 	}
 	if (page.pageCount >= 0) {
 		setPageCount(page.pageCount, true);
@@ -306,13 +323,6 @@ void PageApi::parseActual()
 	}
 	if (!page.wiki.isEmpty()) {
 		m_wiki = fixCloudflareEmails(page.wiki);
-	}
-
-	// Link images to their respective galleries
-	if (isGallery) {
-		for (auto &img : m_images) {
-			img->setParentGallery(m_query.gallery);
-		}
 	}
 
 	// Complete image count information from tag count information
