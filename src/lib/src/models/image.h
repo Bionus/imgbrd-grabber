@@ -125,6 +125,7 @@ class Image : public QObject, public Downloadable
 		void restoreMetadataMd5(Size size, const std::function<bool()> &matchesDestination = {});
 		void clearMetadataMd5();
 		bool matchesFile(const QString &path) const;
+		bool metadataUpdatesEnabled() const;
 		bool updateMetadata(const QString &path, bool useTemporaryDirectory = false, bool sidecarOnly = false);
 		bool needsMetadataDetails() const;
 		void saveToMetadataDatabase(bool metadataWritten = true);

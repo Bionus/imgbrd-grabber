@@ -91,19 +91,21 @@ When the metadata database is enabled, the viewer checks the file before using i
 
 Updating metadata does not reset the dates of the file: they are set again according to the "File date" setting (see [File date](#file-date)), or back to their previous value if it is "Download date". With "Source date", this is the post date on the website the metadata is updated from. With "Original date", the file date can become older if the file was found on a website where it was posted earlier.
 
-With **Only sidecar**, Grabber checks the XMP when it finds existing media. It rebuilds a missing or empty XMP even when updates to existing files are off. During repair, Grabber leaves the media alone. If another program creates the missing sidecar first, Grabber keeps that copy.
+With **Only sidecar**, Grabber checks the XMP when it finds existing media. It rebuilds a missing or empty XMP even when updates to existing files are off. A repair leaves the media and any non-empty XMP alone.
+
+When **Update the metadata of existing files** is on, a metadata update replaces the XMP even if another program wrote it during the transfer. The overwrite settings for media conversion do not affect XMP files.
 
 For a new post, **Both sidecar and original** requires both writes to succeed. With updates enabled, Grabber retries a failed write on the next save, even if the media was downloaded successfully. For formats that cannot store embedded metadata, choose **On error** or **Only sidecar** to avoid repeated attempts.
 
 If you omit the original extension, `photo.jpg` and `photo.png` both use `photo.xmp`. When two eligible files share that name, Grabber skips the metadata update for an existing file. For a new download, it saves the media and leaves the shared sidecar alone. If `photo.xmp` already exists, Grabber also checks common image and video extensions with the same base name, even if you have since removed them from your settings. Include the extension to give each file its own sidecar.
 
-When you configure a **Temporary directory** in the Save settings, Grabber edits working copies there. It copies the media only when it can write metadata into the file. ExifTool runs in the configured directory.
+When you configure a **Temporary directory** in the Save settings, Grabber processes downloads and edits working copies there. For existing files, it copies the media only when the update can write metadata into it.
 
-To replace an existing file, Grabber transfers the edited copy to a temporary file beside the destination. This requires space on the destination drive for both copies. Grabber checks the size and modification time of the original media and XMP again after the transfer. If either changed, it cancels the update. A failed transfer leaves the originals in place.
+Grabber writes each result to a unique temporary file in the destination folder, such as `.grabber-XXXXXX.png.tmp` or `.grabber-XXXXXX.xmp.tmp`. It closes the file and checks its size and MD5 before renaming it. The destination drive needs space for both copies and must support renaming over existing files.
 
-Grabber replaces the media and XMP separately. If the second replacement fails, the media may already be updated. Check the error log for the path to the working copy in the temporary directory. Replacing a file requires the destination filesystem to support renaming over an existing file.
+For an existing file, Grabber checks both transfers before replacing either file. It cancels the update if the original media changed in size or modification time. Grabber renames the media and XMP separately. If the second rename fails, the media may already contain the new metadata.
 
-For an XMP replacement, Grabber closes and verifies a temporary `.xmp.tmp` file in the destination folder before renaming it over the original. This lets network drives finish writing the file before the rename. Grabber checks the final XMP against the working copy. If the check fails, Grabber keeps the working copy and logs its location. With updates enabled, a new post remains eligible for retry.
+Grabber also checks the final XMP against the working copy. If a transfer, file verification or rename fails, Grabber keeps the working copy and logs its location. With updates enabled, a new post remains eligible for retry.
 
 With the metadata database off, retrying a ugoira conversion from a saved ZIP only converts the animation. With the database on, Grabber writes metadata to the animation and records the post for offline repair if the ZIP matches a known MD5 for that post. This applies even when updates to existing files are off, because the animation is new. If you keep the ZIP, later metadata updates and missing-sidecar repairs check the converted animation against the registered MD5 before writing to it. Updating metadata does not run commands or write log files again.
 

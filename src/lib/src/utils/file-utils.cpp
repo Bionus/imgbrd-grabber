@@ -1,5 +1,6 @@
 #include "file-utils.h"
 #include "logger.h"
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -51,53 +52,29 @@ bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite)
 	return true;
 }
 
-static bool transferFile(QFile &source, QFileDevice &output)
+// Return the digest of the transferred bytes without rereading the working copy.
+QString prepareTemporaryFile(const QString &sourcePath, const QString &destination, QTemporaryFile &output)
 {
-	const qint64 size = source.size();
-	if (size <= 0) {
-		return false;
-	}
-	while (!source.atEnd()) {
-		const QByteArray chunk = source.read(1024 * 1024);
-		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
-			return false;
-		}
-	}
-	return source.error() == QFileDevice::NoError && output.pos() == size && output.flush();
-}
-
-// Leave commit to the caller so it can recheck the destination after a long transfer.
-bool prepareFileReplacement(const QString &sourcePath, QSaveFile &output)
-{
-	QFile source(sourcePath);
-	output.setDirectWriteFallback(false);
-	return source.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly) && transferFile(source, output);
-}
-
-bool prepareNewFile(const QString &sourcePath, const QString &destination, QTemporaryFile &output)
-{
-	// The final rename must stay on the destination filesystem, even if the
-	// configured work directory is on a different drive.
-	// Use a short unique name even when the final name is near the length limit.
 	const QFileInfo target(destination);
 	output.setFileTemplate(target.dir().filePath(".grabber-XXXXXX." + target.suffix() + ".tmp"));
 	QFile source(sourcePath);
-	if (!source.open(QIODevice::ReadOnly) || !output.open() || !transferFile(source, output)) {
-		return false;
+	if (!source.open(QIODevice::ReadOnly) || !output.open()) {
+		return {};
+	}
+	const qint64 size = source.size();
+	QCryptographicHash digest(QCryptographicHash::Md5);
+	while (!source.atEnd()) {
+		const QByteArray chunk = source.read(1024 * 1024);
+		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
+			return {};
+		}
+		digest.addData(chunk);
+	}
+	if (size <= 0 || source.error() != QFileDevice::NoError || output.pos() != size || !output.flush()) {
+		return {};
 	}
 	output.setPermissions(source.permissions());
-	return true;
-}
-
-bool commitNewFile(QTemporaryFile &output, const QString &destination)
-{
-	// A sidecar created by another program always wins. QTemporaryFile::rename
-	// will neither overwrite it nor fall back to copying to the final name.
-	if (!output.rename(destination)) {
-		return false;
-	}
-	output.setAutoRemove(false);
-	return true;
+	return digest.result().toHex();
 }
 
 bool safeCopyFile(const QString &from, const QString &filePath, bool backup)

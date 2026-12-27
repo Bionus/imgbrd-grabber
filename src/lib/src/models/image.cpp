@@ -34,13 +34,13 @@
 #include "models/profile.h"
 #include "models/sidecar-repair.h"
 #include "models/site.h"
-#include "models/staged-metadata.h"
 #include "network/network-reply.h"
 #include "tags/tag.h"
 #include "tags/tag-database.h"
 #include "tags/tag-stylist.h"
 #include "tags/tag-type.h"
 #include "utils/size-utils.h"
+#include "utils/staged-files.h"
 #ifdef WIN_FILE_PROPS
 	#include "windows-file-property.h"
 #endif
@@ -1065,6 +1065,13 @@ bool Image::writeMetadata(const QString &path, const QString &ext, const QDateTi
 			};
 			const bool omitExtension = m_settings->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool();
 			auto mode = sidecarFileMapping.value(m_settings->value("Save/MetadataExiftoolSidecar", "on_error").toString(), Exiftool::SidecarFile::OnError);
+			if (mode != Exiftool::SidecarFile::No && !metadataUpdatesEnabled()
+				&& !needsSidecarRepair(QFileInfo(Exiftool::sidecarPath(path, omitExtension)))) {
+				if (mode == Exiftool::SidecarFile::Only) {
+					return ok;
+				}
+				mode = Exiftool::SidecarFile::No;
+			}
 			if (omitExtension && mode != Exiftool::SidecarFile::No && hasSharedSidecar(path, exiftoolExts)) {
 				// A new download can share its XMP with a different file already on disk.
 				log(QStringLiteral("Skipping shared sidecar for `%1`").arg(path), Logger::Warning);
@@ -1144,17 +1151,16 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 		return qMakePair(fileInfo.lastModified(), fileInfo.size());
 	};
 	const auto targetBefore = fileState(target);
-	const auto targetSidecarBefore = fileState(sidecar);
 	const QFileInfo originalSidecar(sidecar);
-	const bool sidecarExisted = originalSidecar.exists();
 	const bool repair = needsSidecarRepair(originalSidecar);
 	if (sidecarOnly && !repair) {
 		return false;
 	}
+	const bool overwriteSidecar = !sidecarOnly && metadataUpdatesEnabled();
 
 	// Copy the media only for embedded writes. Rebuild empty XMPs from scratch.
 	const bool intoFile = !sidecarOnly && writesMetadataIntoFile(ext);
-	if ((intoFile && !QFile::copy(path, workPath)) || (sidecarExisted && !repair && !QFile::copy(sidecar, workSidecar))) {
+	if ((intoFile && !QFile::copy(path, workPath)) || (!repair && !QFile::copy(sidecar, workSidecar))) {
 		log(QStringLiteral("Could not copy `%1` to the temporary directory to update its metadata").arg(path), Logger::Error);
 		return false;
 	}
@@ -1177,25 +1183,33 @@ bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTi
 	// filesystem. Stage both transfers before committing either one.
 	const bool changedMedia = intoFile && fileState(workPath) != fileBefore;
 	const bool changedSidecar = fileState(workSidecar) != sidecarBefore;
-	if ((sidecarOnly || (sidecarExisted && repair && !onlySidecarPath(path).isEmpty())) && (!written || !changedSidecar)) {
+	if ((sidecarOnly || (originalSidecar.isFile() && repair && !onlySidecarPath(path).isEmpty())) && (!written || !changedSidecar)) {
 		return false;
 	}
 
-	StagedMetadata output(dir);
-	if (changedMedia && !output.prepareMedia(workPath, target)) {
+	StagedFiles output(dir);
+	if (changedMedia && !output.prepare(workPath, target, StagedFiles::Overwrite::Always)) {
 		return false;
 	}
-	if (changedSidecar && !output.prepareSidecar(workSidecar, sidecar, sidecarExisted)) {
+	if (changedSidecar && !output.prepare(workSidecar, sidecar, overwriteSidecar ? StagedFiles::Overwrite::Always : StagedFiles::Overwrite::Empty)) {
 		return false;
 	}
 
-	// Another program may have edited either file while the copies were in transit.
-	if (fileState(target) != targetBefore || fileState(sidecar) != targetSidecarBefore) {
+	// Recheck the media after reading back the transfers, just before the first rename.
+	const bool saved = output.commit([&]() {
+		if (fileState(target) == targetBefore) {
+			return true;
+		}
 		log(QStringLiteral("Not updating the metadata of `%1`, as it was modified by another program").arg(path), Logger::Warning);
 		return false;
-	}
+	});
+	mediaReplaced = changedMedia && output.published();
+	return saved && written;
+}
 
-	return output.commit(mediaReplaced) && written;
+bool Image::metadataUpdatesEnabled() const
+{
+	return m_settings->value("Save/MetadataDatabase", false).toBool() && m_settings->value("Save/MetadataUpdateExisting", false).toBool();
 }
 
 /**

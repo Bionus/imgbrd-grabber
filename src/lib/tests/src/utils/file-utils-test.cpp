@@ -21,11 +21,13 @@ TEST_CASE("File utils")
 		REQUIRE(source.open());
 		const QString destination = source.fileName() + ".xmp";
 		QTemporaryFile output;
-		REQUIRE_FALSE(prepareNewFile(source.fileName(), destination, output));
-		REQUIRE(source.write("metadata") == 8);
+		REQUIRE(prepareTemporaryFile(destination, destination, output).isEmpty());
+		REQUIRE(prepareTemporaryFile(source.fileName(), destination, output).isEmpty());
+		const int size = GENERATE(8, 1024 * 1024);
+		REQUIRE(source.write(QByteArray(size, 'x')) == size);
 		source.close();
 		UnwritableFile failed;
-		REQUIRE_FALSE(prepareNewFile(source.fileName(), destination, failed));
+		REQUIRE(prepareTemporaryFile(source.fileName(), destination, failed).isEmpty());
 		REQUIRE_FALSE(QFile::exists(destination));
 	}
 

@@ -4,7 +4,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QSaveFile>
 #include <QSettings>
 #include <QSize>
 #include <QTemporaryDir>
@@ -25,6 +24,7 @@
 #include "models/site.h"
 #include "models/source.h"
 #include "network/network-reply.h"
+#include "utils/staged-files.h"
 
 
 /**
@@ -265,7 +265,7 @@ bool ImageDownloader::shouldUpdateMetadata(const QStringList &paths) const
 
 	// Updating metadata requires the metadata database, to know which posts were already fetched from each website
 	QSettings *settings = m_profile->getSettings();
-	if (!settings->value("Save/MetadataDatabase", false).toBool() || !settings->value("Save/MetadataUpdateExisting", false).toBool()) {
+	if (!m_image->metadataUpdatesEnabled()) {
 		return false;
 	}
 	MetadataDatabase *database = m_profile->metadataDatabase();
@@ -735,16 +735,6 @@ bool ImageDownloader::processExistingFiles(QList<ImageSaveResult> &results, bool
 	return converted;
 }
 
-static bool saveUgoiraOutput(const QString &converted, const QString &target, bool replace)
-{
-	if (!replace) {
-		return QFile::rename(converted, target);
-	}
-
-	QSaveFile output(target);
-	return prepareFileReplacement(converted, output) && output.commit();
-}
-
 ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 {
 	const ImageSaveResult error { path, currentSize(), Image::SaveResult::Error };
@@ -756,7 +746,7 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 	const auto *settings = m_profile->getSettings();
 	const QString format = settings->value("Save/ConvertUgoiraFormat", "gif").toString();
 	const QString target = setExtension(path, format);
-	const bool replace = canReplaceUgoiraOutput(settings) && QFile::exists(target);
+	const bool replace = canReplaceUgoiraOutput(settings);
 	const QFileInfo original(path);
 	const auto modified = original.lastModified();
 	const auto size = original.size();
@@ -782,7 +772,8 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 	if (converted == zip) {
 		return error;
 	}
-	if (!saveUgoiraOutput(converted, target, replace)) {
+	StagedFiles output(temp);
+	if (!output.prepare(converted, target, replace ? StagedFiles::Overwrite::Always : StagedFiles::Overwrite::Never) || !output.commit()) {
 		log(QStringLiteral("Could not save converted ugoira to `%1`").arg(target), Logger::Error);
 		return error;
 	}
@@ -1030,7 +1021,6 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 	for (int t = 0; t < targets.count(); ++t) {
 		const int index = targets[t];
 		const QFileInfo target(m_paths[index]);
-		const bool last = t == targets.count() - 1;
 		const auto destination = [&](const QString &name) {
 			// An unchanged main file and its sidecars (e.g. "a.jpeg.xmp") keep this destination's own file name and extension
 			QString targetName = name;
@@ -1069,8 +1059,6 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 			const QString source = workDir.filePath(name);
 			const QString dest = destination(name);
 			const bool isMain = name == processedName;
-
-			// Never remove a late arrival when overwrite is disabled, including a retained original.
 			const bool isSidecar = !isMain && name.endsWith(".xmp");
 			if (isSidecar && m_profile->getSettings()->value("Save/MetadataExiftoolSidecarNoExtension", false).toBool()) {
 				const auto extensions = m_profile->getSettings()->value("Save/MetadataExiftoolExtensions", "jpg jpeg png gif mp4").toString().split(' ', Qt::SkipEmptyParts);
@@ -1080,27 +1068,25 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 					continue;
 				}
 			}
-			const bool replace = (isMain ? replaceMain : isSidecar) && QFile::exists(dest);
-			if (replace && !QFile::remove(dest)) {
-				log(QStringLiteral("Could not overwrite existing file `%1`").arg(dest), Logger::Error);
-				if (isMain) {
-					break;
-				}
-				metadataOk = false;
-				continue;
-			}
 
 			bool ok;
 			if (isMain && link) {
 				ok = QFile::link(firstMainPath, dest + linkSuffix);
 			} else {
-				ok = last && workDir.autoRemove() ? QFile(source).rename(dest) : QFile::copy(source, dest);
+				auto overwrite = StagedFiles::Overwrite::Never;
+				if (isSidecar) {
+					overwrite = m_image->metadataUpdatesEnabled() ? StagedFiles::Overwrite::Always : StagedFiles::Overwrite::Empty;
+					if (overwrite == StagedFiles::Overwrite::Empty && !needsSidecarRepair(QFileInfo(dest))) {
+						continue;
+					}
+				} else if (isMain && replaceMain) {
+					overwrite = StagedFiles::Overwrite::Always;
+				}
+				StagedFiles output(workDir);
+				ok = output.prepare(source, dest, overwrite) && output.commit();
 			}
 			if (!ok) {
 				log(QStringLiteral("Error saving `%1` to `%2`").arg(source, dest), Logger::Error);
-				if (replace) {
-					workDir.setAutoRemove(false);
-				}
 				if (isMain) {
 					break;
 				}

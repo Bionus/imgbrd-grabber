@@ -4,12 +4,12 @@
 #include <QFont>
 #include <QProcess>
 #include <QRect>
-#include <QSaveFile>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include "functions.h"
 #include "models/profile.h"
+#include "utils/staged-files.h"
 #include "catch.h"
 #include "source-helpers.h"
 
@@ -428,16 +428,18 @@ TEST_CASE("Functions")
 		REQUIRE(writeFile(target, "previous"));
 
 		const bool cancel = GENERATE(true, false);
-		QSaveFile output(target);
-		REQUIRE(prepareFileReplacement(source, output));
 		QFile original(target);
-		REQUIRE(original.open(QFile::ReadOnly));
-		REQUIRE(original.readAll() == "previous");
-		original.close();
-		if (cancel) {
-			output.cancelWriting();
+		{
+			StagedFiles output(dir);
+			REQUIRE(output.prepare(source, target, StagedFiles::Overwrite::Always));
+			REQUIRE(original.open(QFile::ReadOnly));
+			REQUIRE(original.readAll() == "previous");
+			original.close();
+			if (!cancel) {
+				REQUIRE(output.commit());
+			}
 		}
-		REQUIRE(output.commit() == !cancel);
+		REQUIRE(QDir(dir.path()).entryList({ "*.tmp" }, QDir::Files | QDir::Hidden).isEmpty());
 		REQUIRE(original.open(QFile::ReadOnly));
 		REQUIRE(original.readAll() == (cancel ? "previous" : "updated"));
 	}
@@ -453,13 +455,14 @@ TEST_CASE("Functions")
 		const QString target = destination.filePath("image.xmp");
 		REQUIRE(writeFile(source, "repaired"));
 		{
-			QTemporaryFile output;
-			REQUIRE(prepareNewFile(source, target, output));
+			StagedFiles output(work);
+			REQUIRE(output.prepare(source, target, StagedFiles::Overwrite::Never));
 			REQUIRE_FALSE(QFile::exists(target));
 			if (lateArrival) {
 				REQUIRE(writeFile(target, "other program"));
 			}
-			REQUIRE(commitNewFile(output, target) == !lateArrival);
+			REQUIRE(output.commit() == !lateArrival);
+			work.setAutoRemove(true);
 		}
 
 		QFile published(target);

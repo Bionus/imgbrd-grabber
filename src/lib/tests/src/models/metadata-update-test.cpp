@@ -14,13 +14,13 @@
 #include "models/metadata-database/metadata-database.h"
 #include "models/profile.h"
 #include "models/site.h"
-#include "models/staged-metadata.h"
 #include "source-helpers.h"
 #include "tags/tag.h"
 #include "utils/file-utils.h"
+#include "utils/staged-files.h"
 
 
-TEST_CASE("A sidecar replacement is closed and verified before either original changes")
+TEST_CASE("Both temporary files are closed and verified before either original changes")
 {
 	QTemporaryDir dir;
 	REQUIRE(dir.isValid());
@@ -38,34 +38,42 @@ TEST_CASE("A sidecar replacement is closed and verified before either original c
 		REQUIRE(file.open(QIODevice::ReadOnly));
 		return file.readAll();
 	};
-	const auto staged = [&]() {
-		return QDir(dir.path()).entryList({ "*.xmp.tmp" }, QDir::Files | QDir::Hidden);
+	const auto staged = [&](const QString &ext) {
+		return QDir(dir.path()).entryList({ "*." + ext + ".tmp" }, QDir::Files | QDir::Hidden);
 	};
 
-	const auto damage = GENERATE(QString("none"), QString("empty"), QString("same size"));
-	CAPTURE(damage);
+	const auto ext = GENERATE(QString("png"), QString("xmp"));
+	const auto damage = GENERATE(QString("none"), QString("empty"), QString("same size"), QString("media changed"));
+	CAPTURE(ext, damage);
 	{
-		StagedMetadata output(work);
-		REQUIRE(output.prepareMedia(work.filePath("image.png"), media));
-		REQUIRE(output.prepareSidecar(source, sidecar, true));
-		REQUIRE(staged().size() == 1);
-		const QString replacement = dir.filePath(staged().first());
+		StagedFiles output(work);
+		REQUIRE(output.prepare(work.filePath("image.png"), media, StagedFiles::Overwrite::Always));
+		REQUIRE(output.prepare(source, sidecar, StagedFiles::Overwrite::Always));
+		REQUIRE(staged(ext).size() == 1);
+		const QString replacement = dir.filePath(staged(ext).first());
 		// On Windows this rename also checks that the writer released its handle.
 		REQUIRE(QFile::rename(replacement, replacement + ".check"));
 		REQUIRE(QFile::rename(replacement + ".check", replacement));
-		REQUIRE(contents(replacement) == "updated XMP");
+		const QString workingCopy = work.filePath("image." + ext);
+		REQUIRE(contents(replacement) == contents(workingCopy));
 		if (damage == "empty") {
 			REQUIRE(QFile::resize(replacement, 0));
 		} else if (damage == "same size") {
-			REQUIRE(writeFile(replacement, "damaged XMP"));
-			REQUIRE(QFileInfo(replacement).size() == QFileInfo(source).size());
+			REQUIRE(writeFile(replacement, QByteArray(contents(workingCopy).size(), 'x')));
+			REQUIRE(QFileInfo(replacement).size() == QFileInfo(workingCopy).size());
 		}
-		bool replaced = false;
-		REQUIRE(output.commit(replaced) == (damage == "none"));
-		REQUIRE(replaced == (damage == "none"));
+		bool checked = false;
+		const bool saved = output.commit([&]() {
+			checked = true;
+			return damage != "media changed";
+		});
+		REQUIRE(checked == (damage == "none" || damage == "media changed"));
+		REQUIRE(saved == (damage == "none"));
+		REQUIRE(output.published() == (damage == "none"));
 	}
-	REQUIRE(staged().isEmpty());
-	REQUIRE(work.autoRemove() == (damage == "none"));
+	REQUIRE(staged("png").isEmpty());
+	REQUIRE(staged("xmp").isEmpty());
+	REQUIRE(work.autoRemove() == (damage == "none" || damage == "media changed"));
 	REQUIRE(contents(source) == "updated XMP");
 	REQUIRE(contents(sidecar) == (damage == "none" ? "updated XMP" : "original XMP"));
 	REQUIRE(contents(media) == (damage == "none" ? "updated" : "original"));
@@ -80,12 +88,12 @@ TEST_CASE("An empty sidecar stays recoverable until a verified replacement is re
 	const QString source = work.filePath("image.xmp");
 	const QString target = dir.filePath("image.xmp");
 	REQUIRE(writeFile(target, ""));
-	StagedMetadata output(work);
+	StagedFiles output(work);
 
 	SECTION("An empty working copy cannot replace the original")
 	{
 		REQUIRE(writeFile(source, ""));
-		REQUIRE_FALSE(output.prepareSidecar(source, target, true));
+		REQUIRE_FALSE(output.prepare(source, target, StagedFiles::Overwrite::Empty));
 		REQUIRE(QFile::exists(target));
 		REQUIRE(QFileInfo(target).size() == 0);
 	}
@@ -93,10 +101,9 @@ TEST_CASE("An empty sidecar stays recoverable until a verified replacement is re
 	SECTION("Another writer filled the empty file after staging")
 	{
 		REQUIRE(writeFile(source, "repaired XMP"));
-		REQUIRE(output.prepareSidecar(source, target, true));
+		REQUIRE(output.prepare(source, target, StagedFiles::Overwrite::Empty));
 		REQUIRE(writeFile(target, "other XMP"));
-		bool replaced = false;
-		REQUIRE_FALSE(output.commit(replaced));
+		REQUIRE_FALSE(output.commit());
 		QFile current(target);
 		REQUIRE(current.open(QIODevice::ReadOnly));
 		REQUIRE(current.readAll() == "other XMP");
@@ -105,7 +112,7 @@ TEST_CASE("An empty sidecar stays recoverable until a verified replacement is re
 	SECTION("The destination rejects the final rename")
 	{
 		REQUIRE(writeFile(source, "repaired XMP"));
-		REQUIRE(output.prepareSidecar(source, target, true));
+		REQUIRE(output.prepare(source, target, StagedFiles::Overwrite::Empty));
 		#ifdef Q_OS_WIN
 			// A reader without delete sharing blocks replacement on Windows.
 			QFile reader(target);
@@ -118,15 +125,14 @@ TEST_CASE("An empty sidecar stays recoverable until a verified replacement is re
 				SKIP("Directory permissions do not prevent writes");
 			}
 		#endif
-		bool replaced = false;
-		REQUIRE_FALSE(output.commit(replaced));
+		REQUIRE_FALSE(output.commit());
 		REQUIRE(QFile::exists(target));
 		REQUIRE(QFileInfo(target).size() == 0);
 	}
 	REQUIRE_FALSE(work.autoRemove());
 }
 
-TEST_CASE("A published sidecar must match the working copy")
+TEST_CASE("A sidecar update can overwrite a file created during the transfer")
 {
 	QTemporaryDir dir;
 	REQUIRE(dir.isValid());
@@ -135,16 +141,54 @@ TEST_CASE("A published sidecar must match the working copy")
 	const QString source = work.filePath("image.xmp");
 	const QString target = dir.filePath("image.xmp");
 	REQUIRE(writeFile(source, "first"));
-	StagedMetadata output(work);
-	REQUIRE(output.prepareSidecar(source, target, false));
-	// Force a mismatch even though the no-overwrite rename succeeds.
+	const bool update = GENERATE(false, true);
+	StagedFiles output(work);
+	REQUIRE(output.prepare(source, target, update ? StagedFiles::Overwrite::Always : StagedFiles::Overwrite::Empty));
+	REQUIRE(writeFile(target, "other"));
+	REQUIRE(output.commit() == update);
+	REQUIRE(output.published() == update);
+	QFile current(target);
+	REQUIRE(current.open(QIODevice::ReadOnly));
+	REQUIRE(current.readAll() == (update ? "first" : "other"));
+	REQUIRE(work.autoRemove() == update);
+}
+
+TEST_CASE("The final XMP must still match the working copy")
+{
+	QTemporaryDir dir;
+	QTemporaryDir work;
+	REQUIRE(dir.isValid());
+	REQUIRE(work.isValid());
+	const QString source = work.filePath("image.xmp");
+	const QString target = dir.filePath("image.xmp");
+	REQUIRE(writeFile(source, "first"));
+	StagedFiles output(work);
+	REQUIRE(output.prepare(source, target, StagedFiles::Overwrite::Empty));
 	REQUIRE(writeFile(source, "later"));
-	bool replaced = false;
-	REQUIRE_FALSE(output.commit(replaced));
-	REQUIRE_FALSE(replaced);
+	REQUIRE_FALSE(output.commit());
+	REQUIRE(output.published());
 	REQUIRE(QFile::exists(target));
 	REQUIRE_FALSE(work.autoRemove());
+	work.setAutoRemove(true);
 }
+
+#ifndef Q_OS_WIN
+	TEST_CASE("A staged transfer refuses symbolic links")
+	{
+		QTemporaryDir dir;
+		REQUIRE(dir.isValid());
+		const QString source = dir.filePath("image.png");
+		const QString link = source + ".link";
+		REQUIRE(writeFile(source, "original"));
+		REQUIRE(QFile::link(source, link));
+		StagedFiles output(dir);
+		REQUIRE_FALSE(output.prepare(link, source, StagedFiles::Overwrite::Always));
+		REQUIRE(output.prepare(source, link, StagedFiles::Overwrite::Always));
+		REQUIRE_FALSE(output.commit());
+		REQUIRE(QFileInfo(link).isSymbolicLink());
+		dir.setAutoRemove(true);
+	}
+#endif
 
 TEST_CASE("A failed metadata commit retains the working copies and reports which file changed")
 {
@@ -173,9 +217,9 @@ TEST_CASE("A failed metadata commit retains the working copies and reports which
 		workPath = work.path();
 		REQUIRE(writeFile(work.filePath("image.png"), "updated media"));
 		REQUIRE(writeFile(work.filePath("image.png.xmp"), "updated XMP"));
-		StagedMetadata output(work);
-		REQUIRE(output.prepareMedia(work.filePath("image.png"), media));
-		REQUIRE(output.prepareSidecar(work.filePath("image.png.xmp"), sidecar, replace));
+		StagedFiles output(work);
+		REQUIRE(output.prepare(work.filePath("image.png"), media, StagedFiles::Overwrite::Always));
+		REQUIRE(output.prepare(work.filePath("image.png.xmp"), sidecar, replace ? StagedFiles::Overwrite::Always : StagedFiles::Overwrite::Empty));
 
 		// Simulate a competing writer after the final check, before either rename.
 		const QString target = blocked == Target::Media ? media : sidecar;
@@ -185,9 +229,8 @@ TEST_CASE("A failed metadata commit retains the working copies and reports which
 		} else {
 			REQUIRE(writeFile(sidecar, "other XMP"));
 		}
-		bool mediaReplaced = false;
-		REQUIRE_FALSE(output.commit(mediaReplaced));
-		REQUIRE(mediaReplaced == (blocked != Target::Media));
+		REQUIRE_FALSE(output.commit());
+		REQUIRE(output.published() == (blocked != Target::Media));
 		if (replace) {
 			REQUIRE(QFileInfo(target).isDir());
 		}
@@ -260,6 +303,17 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 		REQUIRE(QFile::copy(file, sidecar));
 		REQUIRE_FALSE(image->updateMetadata(file, true, true));
 		REQUIRE(QFileInfo(sidecar).size() == QFileInfo(file).size());
+	}
+
+	SECTION("Saving in place preserves populated sidecars with updates off")
+	{
+		settings->setValue("Save/MetadataUpdateExisting", false);
+		settings->setValue("Save/MetadataExiftoolSidecar", GENERATE(QString("only"), QString("both")));
+		REQUIRE(writeFile(sidecar, "previous"));
+		image->processFile(file);
+		QFile current(sidecar);
+		REQUIRE(current.open(QIODevice::ReadOnly));
+		REQUIRE(current.readAll() == "previous");
 	}
 
 	SECTION("Skip shared sidecars when updating or processing a download")
@@ -359,6 +413,18 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 			{
 				install(":");
 				REQUIRE_FALSE(image->updateMetadata(file, true, true));
+			}
+
+			SECTION("An enabled metadata update overwrites a late XMP even when conversion overwrites are off")
+			{
+				settings->setValue("Save/ImageConversionOverwrite", false);
+				install("echo metadata > \"$output\"\necho other > \"${0%/*}/image.png.xmp\"");
+				REQUIRE(image->updateMetadata(file, true));
+				QFile result(sidecar);
+				REQUIRE(result.open(QIODevice::ReadOnly));
+				REQUIRE(result.readAll().trimmed() == "metadata");
+				result.close();
+				REQUIRE(QFile::remove(sidecar));
 			}
 
 			SECTION("The writer truncated a working copy")
