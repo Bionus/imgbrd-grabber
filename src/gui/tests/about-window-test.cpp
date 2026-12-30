@@ -7,8 +7,9 @@ TEST_CASE("AboutWindow")
 {
 	SECTION("Show the current application version")
 	{
-		const auto *window = new AboutWindow("1.2.3", nullptr);
-		const auto *labelCurrent = window->findChild<QLabel*>("labelCurrent");
+		// Destroyed at the end of the test, as its update check would use the test files of the next ones
+		const AboutWindow window("1.2.3", nullptr);
+		const auto *labelCurrent = window.findChild<QLabel*>("labelCurrent");
 
 		REQUIRE(labelCurrent->text().startsWith("1.2.3"));
 	}
