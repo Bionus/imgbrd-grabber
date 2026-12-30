@@ -106,15 +106,37 @@ const maxHtmlOffset = 20000;
 const maxApiOffset = 200000; // On most sites, further pages all return the same posts
 const maxGelbooruApiOffset = 1000; // Further pages return an error
 
+function isGelbooru(baseUrl: string): boolean {
+    return /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(baseUrl);
+}
+
+/**
+ * Get the ID that all the results of a page must be below, from the page before it or from the same page when reloading it.
+ * The IDs are "0" if that page had no results or could not be loaded.
+ */
+function getMaxId(page: number, previous: IPreviousSearch | undefined): string | undefined {
+    if (previous && previous.page === page - 1 && previous.minId !== "0") {
+        return previous.minId;
+    }
+    if (previous && previous.page === page && previous.maxId !== "0") {
+        return previous.maxIdP1;
+    }
+    return undefined;
+}
+
 /**
  * Get the filter to add to a search to continue after the last ID of the previous page.
  * It is empty if the page number can be used, or if the results are not sorted from the newest to the oldest ID.
  */
 function getIdFilter(search: string, page: number, perPage: number, maxOffset: number, previous: IPreviousSearch | undefined): string {
-    if (/(?:^| )sort:(?!id:desc(?: |$))/i.test(search)) {
+    if ((page - 1) * perPage <= maxOffset || /(?:^| )sort:(?!id:desc(?: |$))/i.test(search)) {
         return "";
     }
-    return Grabber.pageUrl(page, previous, maxOffset, "", "", " id:<{min}", (p: number) => (p - 1) * perPage);
+    const maxId = getMaxId(page, previous);
+    if (maxId === undefined) {
+        throw new Error("You need valid previous page information to browse that far");
+    }
+    return " id:<" + maxId;
 }
 
 function getApiSearchUrl(api: string, query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined, suffix: string = ""): IRequest | IError {
@@ -123,9 +145,8 @@ function getApiSearchUrl(api: string, query: ISearchQuery, opts: IUrlOptions, pr
         return { error: api + " API cannot search favorites" };
     }
 
-    const isGelbooru = /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(opts.baseUrl);
     try {
-        const maxOffset = isGelbooru ? maxGelbooruApiOffset : maxApiOffset;
+        const maxOffset = isGelbooru(opts.baseUrl) ? maxGelbooruApiOffset : maxApiOffset;
         const idFilter = getIdFilter(search, query.page, opts.limit, maxOffset, previous);
         const pid = idFilter ? 0 : query.page - 1;
         return {
@@ -301,7 +322,10 @@ export const source: ISource = {
                             const pagePart = Grabber.pageUrl(query.page, previous, 20000, "&pid={page}", "&pid={page}", " id:<{min}&p=1", (p: number) => (p - 1) * 50);
                             return baseUrl + "/index.php?page=favorites&s=view&id=" + fav[1] + pagePart;
                         } else {
-                            const idFilter = getIdFilter(search, query.page, 42, maxHtmlOffset, previous);
+                            // The API can have loaded the previous pages with another page size, so continue after the last ID like it does
+                            const isPastApiLimit = isGelbooru(baseUrl) && (query.page - 1) * opts.limit > maxGelbooruApiOffset;
+                            const maxOffset = isPastApiLimit && getMaxId(query.page, previous) !== undefined ? 0 : maxHtmlOffset;
+                            const idFilter = getIdFilter(search, query.page, 42, maxOffset, previous);
                             const pid = idFilter ? 0 : (query.page - 1) * 42;
                             return {
                                 url: baseUrl + "/index.php?page=post&s=list&tags=" + encodeURIComponent(search + idFilter) + "&pid=" + pid,
