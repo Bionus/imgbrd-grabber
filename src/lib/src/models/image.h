@@ -137,6 +137,7 @@ class Image : public QObject, public Downloadable
 
 	public slots:
 		void loadDetails(bool rateLimit = false);
+		void loadUgoiraDetails();
 		void abortTags();
 		void parseDetails();
 		void parseUgoiraDetails();

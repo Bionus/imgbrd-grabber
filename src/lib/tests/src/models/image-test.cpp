@@ -4,6 +4,7 @@
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSignalSpy>
+#include "custom-network-access-manager.h"
 #include "downloader/extension-rotator.h"
 #include "loader/token.h"
 #include "models/image.h"
@@ -225,6 +226,81 @@ TEST_CASE("Image")
 		REQUIRE(tags[3].text() == QString("1girl"));
 		REQUIRE(tags[3].type().name() == QString("general"));
 		REQUIRE(tags[3].count() == 2125000);
+	}
+	SECTION("Load ugoira frame delays without a details page")
+	{
+		settings->setValue("source_1", "json");
+		site->loadConfig();
+		REQUIRE(site->detailsApi() == nullptr);
+
+		details.remove("page_url");
+		details["ext"] = "zip";
+		details["file_url"] = "https://test.com/img/animation.zip";
+		img = ImageFactory::build(site, details, profile);
+		REQUIRE(img->pageUrl().isEmpty());
+
+		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+		img->loadDetails();
+		REQUIRE(spy.count() == 1);
+		REQUIRE(img->ugoiraFrameInformation().isEmpty());
+
+		settings->setValue("Save/ConvertUgoira", true);
+		spy.clear();
+		img->loadDetails();
+		img->loadDetails();
+		REQUIRE(spy.isEmpty());
+		REQUIRE(spy.wait());
+		REQUIRE(spy.count() == 1);
+		REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Ok);
+
+		const auto frames = img->ugoiraFrameInformation();
+		REQUIRE(frames.size() == 2);
+		REQUIRE(frames[0].second == 40);
+		REQUIRE(frames[1].second == 120);
+
+		// Reuse the metadata on a later save.
+		spy.clear();
+		img->loadDetails();
+		REQUIRE(spy.count() == 1);
+	}
+	SECTION("Changing the API while frame timings load does not use a stale endpoint")
+	{
+		settings->setValue("Save/ConvertUgoira", true);
+		settings->setValue("source_1", "json");
+		site->loadConfig();
+		details["ext"] = "zip";
+		details["file_url"] = "https://test.com/img/animation.zip";
+		img = ImageFactory::build(site, details, profile);
+		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+		img->loadUgoiraDetails();
+		REQUIRE(spy.isEmpty());
+		settings->setValue("source_1", "xml");
+		site->loadConfig();
+		REQUIRE(site->apiEndpoint("ugoira_details") == nullptr);
+		REQUIRE(spy.wait());
+		REQUIRE(spy.takeFirst().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Error);
+		img->loadUgoiraDetails();
+		REQUIRE(spy.size() == 1);
+		REQUIRE(spy.first().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Ok);
+	}
+
+	SECTION("Retry ugoira metadata after loading the post")
+	{
+		QSignalSpy spy(img.data(), &Image::finishedLoadingTags);
+		img->loadDetails();
+		REQUIRE(spy.wait());
+
+		img->setUrl(QUrl("https://test.com/img/animation.zip"));
+		settings->setValue("Save/ConvertUgoira", true);
+		CustomNetworkAccessManager::NextFiles.enqueue("404");
+		img->loadDetails();
+		REQUIRE(spy.wait());
+		REQUIRE(spy.last().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::NetworkError);
+
+		img->loadDetails();
+		REQUIRE(spy.wait());
+		REQUIRE(spy.last().first().value<Image::LoadTagsResult>() == Image::LoadTagsResult::Ok);
+		REQUIRE(img->ugoiraFrameInformation().size() == 2);
 	}
 	SECTION("LoadDetailsAbort")
 	{
