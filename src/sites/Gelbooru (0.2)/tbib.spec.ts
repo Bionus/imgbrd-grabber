@@ -28,3 +28,34 @@ describe("Gelbooru (0.2) HTML post details with a sample", () => {
         expect(source.apis.html.details!.parse(image, 200)).toMatchObject({ imageUrl: sample });
     });
 });
+
+describe("Gelbooru (0.2) JSON post details", () => {
+    const file_url = "https://tbib.org/images/1581/example.png";
+    const tags = [
+        { name: "scenery", type: "general", count: 12 },
+        { name: "highres", type: "meta", count: 34 },
+        { name: "undertale", type: "copyright", count: 56 },
+    ];
+
+    it("reads tag_info as an object with the tag names as keys", () => {
+        const tag_info = {
+            scenery: { count: 12, type: "tag" },
+            highres: { count: 34, type: "metadata" },
+            undertale: { count: 56, type: "copyright" },
+        };
+
+        const json = JSON.stringify([{ id: 1, file_url, tag_info }]);
+        expect(source.apis.json.details!.parse(json, 200)).toMatchObject({ file_url, tags });
+    });
+
+    it("reads tag_info as a list of tags", () => {
+        const tag_info = [
+            { tag: "scenery", count: 12, type: "tag" },
+            { tag: "highres", count: 34, type: "metadata" },
+            { tag: "undertale", count: 56, type: "copyright" },
+        ];
+
+        const json = JSON.stringify([{ id: 1, file_url, tag_info }]);
+        expect(source.apis.json.details!.parse(json, 200)).toMatchObject({ file_url, tags });
+    });
+});

@@ -70,11 +70,21 @@ function parseRealbooruDate(src: string): string | undefined {
     return undefined;
 }
 
+interface ITagInfo {
+    tag: string;
+    type: string;
+    count: number;
+}
+
 function completeImage(img: IImage): IImage {
     img.author = (img as any).owner;
 
     if ("tag_info" in img) {
-        const tagInfo: { tag: string; type: string; count: number }[] = img["tag_info"] as any;
+        // Some sites return a list of tags, others an object with the tag names as keys
+        const raw: ITagInfo[] | Record<string, Omit<ITagInfo, "tag">> = img["tag_info"] as any;
+        const tagInfo: ITagInfo[] = Array.isArray(raw)
+            ? raw
+            : Object.keys(raw).map((tag) => ({ tag, type: raw[tag].type, count: raw[tag].count }));
         img.tags = tagInfo.map((tag) => ({
             name: tag.tag,
             type: tagTypeMap[tag.type] || tag.type,
