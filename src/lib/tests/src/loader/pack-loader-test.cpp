@@ -158,6 +158,7 @@ TEST_CASE("PackLoader")
 
 		Source source("tests/resources/sites/Gelbooru (0.2)");
 		Site site("gelbooru.com", &source, profile);
+		site.setAutoLogin(false);
 
 		// Download a page past the limit of the API, which was loaded from the last ID of the previous page
 		DownloadQueryGroup query(QStringList() << "test", 12, 100, 1, QStringList(), false, &site, "%md5%.%ext%", "");
