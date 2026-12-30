@@ -1130,7 +1130,7 @@ bool Image::writesMetadataIntoFile(const QString &ext) const
  */
 bool Image::writeMetadataInTemporaryDirectory(const QString &path, const QDateTime &downloadDate, MetadataMode mode, bool &mediaReplaced)
 {
-	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "metadata-XXXXXX");
+	QTemporaryDir dir(m_profile->tempPath() + QDir::separator() + "grabber-metadata-XXXXXX");
 	if (!dir.isValid()) {
 		log(QStringLiteral("Could not create a temporary directory to update the metadata of `%1`: %2").arg(path, dir.errorString()), Logger::Error);
 		return false;

@@ -204,7 +204,7 @@ TEST_CASE("Staged downloads handle competing files and partial failures")
 					REQUIRE(QFileInfo(dest.filePath("second.png.xmp")).isFile());
 				} else {
 					REQUIRE(QFileInfo(xmp).size() == QFileInfo(fixture).size());
-					const auto retained = QDir(work.path()).entryList({ "save-*" }, QDir::Dirs);
+					const auto retained = QDir(work.path()).entryList({ "grabber-save-*" }, QDir::Dirs);
 					REQUIRE(retained.size() == 1);
 					REQUIRE(QFileInfo(work.filePath(retained.first() + "/first.png")).isFile());
 					REQUIRE_FALSE(QFile::exists(dest.filePath("second.png.xmp")));

@@ -433,7 +433,7 @@ TEST_CASE("Metadata updates protect the original file and its sidecar")
 				settings->setValue("Save/MetadataExiftoolSidecar", media ? "no" : "only");
 				install(": > \"$output\"");
 				REQUIRE_FALSE(image->updateMetadata(file, true));
-				REQUIRE(QDir(dir.path()).entryList({ "metadata-*" }, QDir::Dirs).size() == 1);
+				REQUIRE(QDir(dir.path()).entryList({ "grabber-metadata-*" }, QDir::Dirs).size() == 1);
 			}
 
 			SECTION("A failed manual refresh preserves the existing sidecar")
