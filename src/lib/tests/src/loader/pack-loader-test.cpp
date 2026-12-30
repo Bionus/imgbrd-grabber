@@ -113,6 +113,25 @@ TEST_CASE("PackLoader")
 		REQUIRE(getResults(profile, &site, "fav:123", 1, 5, 100, true) == QList<int>() << 5);
 	}
 
+	SECTION("NoValidUrl")
+	{
+		setupSource("Gelbooru (0.2)");
+		setupSite("Gelbooru (0.2)", "gelbooru.com");
+
+		Source source("tests/resources/sites/Gelbooru (0.2)");
+		Site site("gelbooru.com", &source, profile);
+
+		// Resume a download past the page limit of all the APIs, without the last ID of the previous page
+		DownloadQueryGroup query(QStringList() << "test", 1, 100, 100000, QStringList(), false, &site, "%md5%.%ext%", "");
+		query.progressVal = 50000;
+
+		PackLoader loader(profile, query, 100, nullptr);
+		loader.start(false);
+		REQUIRE(loader.hasNext());
+		REQUIRE(loader.next().isEmpty());
+		REQUIRE(!loader.hasNext());
+	}
+
 	SECTION("Galleries")
 	{
 		setupSource("E-Hentai");

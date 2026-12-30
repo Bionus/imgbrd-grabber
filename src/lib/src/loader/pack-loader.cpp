@@ -83,8 +83,9 @@ QList<QSharedPointer<Image>> PackLoader::next()
 		// Load next page/gallery
 		QEventLoop loop;
 		Page *page = gallery ? m_pendingGalleries.dequeue() : m_pendingPages.dequeue();
-		QObject::connect(page, &Page::finishedLoading, &loop, &QEventLoop::quit);
-		QObject::connect(page, &Page::failedLoading, &loop, &QEventLoop::quit);
+		// Queued, as the page can fail before the loop starts if none of its APIs has a valid URL
+		QObject::connect(page, &Page::finishedLoading, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+		QObject::connect(page, &Page::failedLoading, &loop, &QEventLoop::quit, Qt::QueuedConnection);
 		page->load(false);
 		loop.exec();
 		emit finishedPage(page);
