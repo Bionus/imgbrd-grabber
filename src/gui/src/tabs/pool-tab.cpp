@@ -150,12 +150,10 @@ void PoolTab::getPage()
 
 	const int total = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
 	const int perPage = qMax(total, ui->spinImagesPerPage->value());
-	const QStringList tags = ("pool:" + QString::number(ui->spinPool->value()) + " " + m_search->toPlainText() + " " + m_settings->value("add").toString().trimmed()).split(' ', Qt::SkipEmptyParts);
 	const QStringList postFiltering = postFilter(true);
-	Site *site = m_sites.value(ui->comboSites->currentText());
 
-	DownloadQueryGroup group(m_settings, tags, ui->spinPage->value(), perPage, total, postFiltering, site);
-	group.previousPage = page->lastPageInformation();
+	DownloadQueryGroup group(m_settings, page->search(), ui->spinPage->value(), perPage, total, postFiltering, page->site());
+	group.previousPage = getDownloadPosition(page->website());
 	emit batchAddGroup(group);
 }
 void PoolTab::getAll()

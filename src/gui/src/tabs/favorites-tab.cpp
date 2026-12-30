@@ -276,7 +276,7 @@ void FavoritesTab::getPage()
 		const QStringList postFiltering = postFilter(true);
 
 		DownloadQueryGroup group(m_settings, search, ui->spinPage->value(), perPage, total, postFiltering, page->site());
-		group.previousPage = page->lastPageInformation();
+		group.previousPage = getDownloadPosition(page->website());
 		emit batchAddGroup(group);
 	}
 }

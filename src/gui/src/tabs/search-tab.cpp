@@ -360,9 +360,10 @@ void SearchTab::finishedLoading(Page *page)
 		return;
 	}
 
-	// Remember the last page of each site with results, as the next one can continue from it
-	if (page->pageImageCount() > 0) {
-		m_lastPages.insert(page->website(), page->pageInformation());
+	// Remember the last page of each site with results or links, as the next one can continue from it
+	const PageInformation pageInformation = page->pageInformation();
+	if (page->pageImageCount() > 0 || !pageInformation.nextPage.isEmpty() || !pageInformation.previousPage.isEmpty()) {
+		m_lastPages.insert(page->website(), pageInformation);
 	}
 
 	// Filter images depending on tabs
@@ -915,6 +916,23 @@ QList<QSharedPointer<Page>> SearchTab::getPagesToDownload()
 	}
 
 	return pages;
+}
+
+/**
+ * Get the previous page a download of the current page needs to start from the same post.
+ * It is empty if the current page number has not been loaded.
+ */
+PageInformation SearchTab::getDownloadPosition(const QString &site) const
+{
+	for (const QSharedPointer<Page> &page : m_pages.value(site)) {
+		if (page->page() == ui_spinPage->value()) {
+			// Restored pages do not know their previous page, but can start from their own first post
+			const PageInformation &previousPage = page->lastPageInformation();
+			return previousPage.page > 0 ? previousPage : page->pageInformation();
+		}
+	}
+
+	return {};
 }
 
 void SearchTab::addResultsImage(const QSharedPointer<Image> &img, Page *page, bool merge)

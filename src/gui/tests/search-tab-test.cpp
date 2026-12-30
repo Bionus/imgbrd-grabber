@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QList>
+#include <QObject>
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSharedPointer>
@@ -54,8 +55,9 @@ void testRetryAndGetPage(TestTab<Tab> &tab, const std::function<void()> &search,
 	const QString resultsFile = "tests/resources/pages/gelbooru.com/results.xml";
 	const QString url = "https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=" + tags + " id%3A%3C3889484";
 
+	QObject context;
 	QList<DownloadQueryGroup> groups;
-	QObject::connect(&tab, &SearchTab::batchAddGroup, [&groups](const DownloadQueryGroup &group) { groups.append(group); });
+	QObject::connect(&tab, &SearchTab::batchAddGroup, &context, [&groups](const DownloadQueryGroup &group) { groups.append(group); });
 
 	tab.setImagesPerPage(100);
 	tab.setPostFilter(QStringList() << "no_such_tag"); // Do not load any thumbnail
@@ -145,5 +147,65 @@ TEST_CASE("SearchTab")
 		TestTab<PoolTab> tab(profile.data(), nullptr, nullptr);
 		tab.setSources(QList<Site*> { danbooru }); // The site of the pool does not have to be selected
 		testRetryAndGetPage<PoolTab>(tab, [&tab]() { tab.setPool(123, "gelbooru.com"); }, "pool%3A123");
+
+		// The download uses the loaded pool, even if another one is selected
+		QObject context;
+		DownloadQueryGroup group;
+		QObject::connect(&tab, &SearchTab::batchAddGroup, &context, [&group](const DownloadQueryGroup &g) { group = g; });
+		tab.setSite("danbooru.donmai.us");
+		tab.getPage();
+		REQUIRE(group.site == gelbooru);
+		REQUIRE(group.query.tags == QStringList("pool:123"));
+	}
+
+	SECTION("Download a page without a previous page")
+	{
+		TestTab<TagTab> tab(profile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { gelbooru });
+		tab.setImagesPerPage(100);
+		tab.setPostFilter(QStringList() << "no_such_tag"); // Do not load any thumbnail
+		tab.setPage(2);
+
+		QObject context;
+		DownloadQueryGroup group;
+		QObject::connect(&tab, &SearchTab::batchAddGroup, &context, [&group](const DownloadQueryGroup &g) { group = g; });
+
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.xml");
+		tab.setTags("test");
+		REQUIRE(tab.waitForResults());
+
+		// Start from the first post of the page
+		tab.getPage();
+		REQUIRE(group.page == 2);
+		REQUIRE(group.previousPage.page == 2);
+		REQUIRE(group.previousPage.maxId == 3889506);
+
+		// The position of this page cannot be used for another one
+		tab.setPage(3);
+		tab.getPage();
+		REQUIRE(group.page == 3);
+		REQUIRE(group.previousPage.page == 0);
+	}
+
+	SECTION("Use the link to the next page of an empty page")
+	{
+		setupSource("E-Hentai");
+		setupSite("E-Hentai", "e-hentai.org");
+		const QScopedPointer<Profile> ehentaiProfile(makeProfile());
+		ehentaiProfile->getSettings()->setValue("useregexfortags", false);
+		Site *ehentai = ehentaiProfile->getSites().value("e-hentai.org");
+		REQUIRE(ehentai != nullptr);
+		ehentai->setAutoLogin(false);
+
+		TestTab<TagTab> tab(ehentaiProfile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { ehentai });
+
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/e-hentai.org/empty-page.html");
+		tab.setTags("test");
+		REQUIRE(tab.waitForResults());
+		REQUIRE(tab.lastPage("e-hentai.org")->pageImageCount() == 0);
+
+		tab.nextPage();
+		REQUIRE(tab.lastPage("e-hentai.org")->url().toString() == QString("https://e-hentai.org/?f_search=test&next=123456"));
 	}
 }
