@@ -606,7 +606,7 @@ QList<ImageSaveResult> ImageDownloader::processAndMove(Image::SaveResult saveRes
 
 	// Give the file its final name in a work directory, since conversions and sidecar files depend on it
 	const QFileInfo firstTarget(m_paths[targets.first()]);
-	QTemporaryDir workDir(m_profile->tempPath() + QDir::separator() + "save-XXXXXX");
+	QTemporaryDir workDir(m_profile->tempPath() + QDir::separator() + "grabber-save-XXXXXX");
 	const QString workPath = QDir::toNativeSeparators(workDir.filePath(firstTarget.fileName()));
 	if (!workDir.isValid() || !QFile(m_temporaryPath).rename(workPath)) {
 		log(QStringLiteral("Error moving `%1` to the temporary work directory `%2`").arg(m_temporaryPath, workDir.path()), Logger::Error);

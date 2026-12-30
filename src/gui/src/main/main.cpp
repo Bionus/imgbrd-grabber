@@ -135,7 +135,7 @@ int main(int argc, char *argv[])
 	QSslSocket::supportsSsl();
 
 	Profile profile(savePath());
-	profile.purgeTemp(24 * 60 * 60);
+	profile.purgeTemp(24 * 60 * 60, 7 * 24 * 60 * 60);
 	QSettings *settings = profile.getSettings();
 
 	// Default to the GUI unless USE_CLI is defined
