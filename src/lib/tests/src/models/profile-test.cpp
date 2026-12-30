@@ -114,9 +114,10 @@ TEST_CASE("Profile")
 		const auto resetTempPath = qScopeGuard([&] { profile->getSettings()->remove("tempPathOverride"); });
 
 		const QString file = temp.filePath("download.tmp");
-		const QString workFile = temp.filePath("grabber-save-abc123/image.jpg");
+		const QString workDir = GENERATE("grabber-save-abc123", "grabber-ugoira-abc123", "grabber-metadata-abc123");
+		const QString workFile = temp.filePath(workDir + "/image.jpg");
 		const QString otherFile = temp.filePath("save-photos/image.jpg");
-		REQUIRE(QDir(temp.path()).mkdir("grabber-save-abc123"));
+		REQUIRE(QDir(temp.path()).mkdir(workDir));
 		REQUIRE(QDir(temp.path()).mkdir("save-photos"));
 		for (const QString &path : { file, workFile, otherFile }) {
 			QFile output(path);
@@ -138,7 +139,7 @@ TEST_CASE("Profile")
 		REQUIRE(QFile::exists(workFile));
 
 		profile->purgeTemp(keep, purge);
-		REQUIRE(!QFile::exists(temp.filePath("grabber-save-abc123")));
+		REQUIRE(!QFile::exists(temp.filePath(workDir)));
 		REQUIRE(QFile::exists(otherFile));
 	}
 

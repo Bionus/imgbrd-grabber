@@ -351,9 +351,9 @@ void Profile::purgeTemp(int maxAge, int maxWorkDirAge) const
 		}
 	}
 
-	// Work directories are left behind when a save is interrupted. The user can choose any temporary directory, so only
-	// match the names used by ImageDownloader.
-	const QFileInfoList workDirs = tempDir.entryInfoList({ "grabber-save-*" }, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+	// Work directories are left behind when Grabber closes during a save, a ugoira conversion or a metadata update.
+	// The user can choose any temporary directory, so only match the names used by Grabber.
+	const QFileInfoList workDirs = tempDir.entryInfoList({ "grabber-save-*", "grabber-ugoira-*", "grabber-metadata-*" }, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks | QDir::NoDotAndDotDot);
 	const QDateTime maxWorkDir = QDateTime::currentDateTime().addSecs(-maxWorkDirAge);
 
 	int purgedDirs = 0;
