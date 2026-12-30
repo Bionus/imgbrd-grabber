@@ -99,11 +99,15 @@ class PageApi : public QObject
 		QUrl m_url, m_urlNextPage, m_urlPrevPage;
 		QMap<QString, QString> m_headers;
 		bool m_isPost = false;
+		bool m_isContinuation = false;
 		QByteArray m_payload;
 		QList<QSharedPointer<Image>> m_images;
 		QList<Tag> m_tags;
 		NetworkReply *m_reply;
 		int m_imagesCount, m_maxImagesCount, m_pagesCount, m_pageImageCount, m_filteredImageCount;
+		qulonglong m_minId = 0;
+		qulonglong m_maxId = 0;
+		QString m_minDate, m_maxDate;
 		int m_rateLimitRetryCount = 0;
 		bool m_imagesCountSafe, m_pagesCountSafe;
 		bool m_loading = false;
