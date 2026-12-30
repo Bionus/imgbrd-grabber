@@ -4,6 +4,7 @@
 #include "custom-network-access-manager.h"
 #include "models/api/api.h"
 #include "models/filtering/post-filter.h"
+#include "models/image.h"
 #include "models/page.h"
 #include "models/page-api.h"
 #include "models/profile.h"
@@ -12,6 +13,14 @@
 #include "tags/tag.h"
 #include "catch.h"
 #include "source-helpers.h"
+
+
+class TestPageApi : public PageApi
+{
+	public:
+		using PageApi::PageApi;
+		using PageApi::addImage;
+};
 
 
 TEST_CASE("PageApi")
@@ -100,7 +109,10 @@ TEST_CASE("PageApi")
 		REQUIRE(information.minDate <= information.maxDate);
 
 		// The next page starts after the last ID
-		PageApi next(&page, profile, site, site->getApis().first(), tags, 12, 100, filter);
+		PageInformation otherInformation {};
+		otherInformation.page = 11;
+		otherInformation.minId = 1234;
+		TestPageApi next(&page, profile, site, site->getApis().first(), tags, 12, 100, filter, false, nullptr, 0, otherInformation);
 		next.setLastPage(information);
 		REQUIRE(next.url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test tag id%3A%3C3889484"));
 
@@ -112,6 +124,12 @@ TEST_CASE("PageApi")
 		REQUIRE(next.imagesCount() == 2249332 + 11 * 100);
 		REQUIRE(next.pagesCount() == 22494 + 11);
 		REQUIRE(next.hasNext());
+
+		// Images without ID or date are ignored
+		const QMap<QString, QString> details {{ "file_url", "https://gelbooru.com/images/test.jpg" }};
+		next.addImage(QSharedPointer<Image>::create(site, details, profile, &page));
+		REQUIRE(next.pageInformation().minId == 3889484);
+		REQUIRE(next.pageInformation().minDate == information.minDate);
 
 		// No IDs are kept once the page is cleared
 		next.clear();
@@ -149,6 +167,29 @@ TEST_CASE("PageApi")
 		REQUIRE(spy.wait());
 		REQUIRE(pageApi.pagesCount() == 53555 + 477);
 		REQUIRE(pageApi.hasNext());
+	}
+
+	SECTION("ContinueSearchUntilLastPage")
+	{
+		Site *site = profile->getSites().value("gelbooru.com");
+		REQUIRE(site != nullptr);
+		site->setAutoLogin(false);
+
+		PageInformation information {};
+		information.page = 11;
+		information.minId = 1234;
+
+		// The site has 150 images left, so 2 pages of 100 or a single page of 200
+		const int perPage = GENERATE(100, 200);
+		const QStringList tags = QStringList() << "test" << "tag";
+		Page page(profile, site, sites, tags);
+		PageApi pageApi(&page, profile, site, site->getApis().first(), tags, 12, perPage, PostFilter(), false, nullptr, 0, information);
+		QSignalSpy spy(&pageApi, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results-last-pages.xml");
+		pageApi.load();
+		REQUIRE(spy.wait());
+		REQUIRE(pageApi.imagesCount() == 11 * perPage + 150);
+		REQUIRE(pageApi.hasNext() == (perPage == 100));
 	}
 
 	SECTION("RateLimitRetriesAreBounded")

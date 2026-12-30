@@ -22,6 +22,8 @@ PageApi::PageApi(Page *parentPage, Profile *profile, Site *site, Api *api, Searc
 	m_imagesCount = -1;
 	m_maxImagesCount = -1;
 	m_pagesCount = -1;
+	m_pageImageCount = 0;
+	m_filteredImageCount = 0;
 	m_imagesCountSafe = false;
 	m_pagesCountSafe = false;
 
@@ -49,6 +51,8 @@ void PageApi::setLastPage(const PageInformation& info)
 {
 	m_lastPageInformation = info;
 
+	// Generate the URL again, as it can depend on the previous page
+	m_url.clear();
 	if (!info.nextPage.isEmpty() && info.page == m_page - 1) {
 		m_url = info.nextPage;
 	} else if (!info.previousPage.isEmpty() && info.page == m_page + 1) {
@@ -62,6 +66,7 @@ void PageApi::updateUrls()
 {
 	QString url;
 	m_errors.clear();
+	m_isContinuation = false;
 
 	// URL searches
 	if (m_query.urls.contains(m_api->getName())) {
@@ -168,14 +173,14 @@ bool PageApi::addImage(const QSharedPointer<Image> &img)
 
 	// Include filtered images, as the next page can start from the last ID or date of this one
 	const qulonglong id = img->id();
-	if (id < m_minId || m_minId == 0) {
+	if (id != 0 && (id < m_minId || m_minId == 0)) {
 		m_minId = id;
 	}
 	if (id > m_maxId) {
 		m_maxId = id;
 	}
 	const QString date = img->dateRaw();
-	if (date < m_minDate || m_minDate.isEmpty()) {
+	if (!date.isEmpty() && (date < m_minDate || m_minDate.isEmpty())) {
 		m_minDate = date;
 	}
 	if (date > m_maxDate) {
