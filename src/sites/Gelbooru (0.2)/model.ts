@@ -291,7 +291,9 @@ export const source: ISource = {
                 parse: (src: string): IParsedDetails => {
                     const details = {
                         tags: Grabber.regexToTags('<li class="tag-type-(?<type>[^"]+)">(?:[^<]*(?:<span[^>]*>[^<]*)?<a[^>]*>[^<]*</a>(?:[^<]*</span>)?)*[^<]*<a[^>]*>(?<name>[^<]*)</a>[^<]*<span[^>]*>(?<count>\\d+)</span>[^<]*</li>', src),
-                        imageUrl: Grabber.regexToConst("url", '<img[^>]+src="(?<url>[^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
+                        // The displayed image can be a sample, so prefer the link to the original file
+                        imageUrl: Grabber.regexToConst("url", '<a[^>]+href="(?<url>[^"]+)"[^>]*>\\s*Original image\\s*</a>', src)
+                            || Grabber.regexToConst("url", '<img[^>]+src="(?<url>[^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
                         createdAt: src.match(/>Posted:\s*([^<]+)</i)?.[1],
                         source: src.match(/>Source:\s*<a href="([^"]+)"/i)?.[1],
                     };
