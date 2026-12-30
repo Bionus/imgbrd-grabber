@@ -38,6 +38,8 @@ class ImageDownloader : public QObject
 		Image::Size currentSize() const;
 		QList<ImageSaveResult> makeResult(const QStringList &paths, Image::SaveResult result) const;
 		QList<ImageSaveResult> afterTemporarySave(Image::SaveResult saveResult);
+		QList<ImageSaveResult> processAndMove(Image::SaveResult saveResult);
+		bool useTemporaryDirectory() const;
 
 	signals:
 		void downloadProgress(QSharedPointer<Image> img, qint64 v1, qint64 v2);
