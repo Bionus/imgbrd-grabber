@@ -920,7 +920,7 @@ QList<QSharedPointer<Page>> SearchTab::getPagesToDownload()
 
 /**
  * Get the previous page a download of the current page needs to start from the same post.
- * It is empty if the current page number has not been loaded.
+ * It is empty if the current page number has not been loaded, or without any ID to start from.
  */
 PageInformation SearchTab::getDownloadPosition(const QString &site) const
 {
@@ -928,7 +928,8 @@ PageInformation SearchTab::getDownloadPosition(const QString &site) const
 		if (page->page() == ui_spinPage->value()) {
 			// Restored pages do not know their previous page, but can start from their own first post
 			const PageInformation &previousPage = page->lastPageInformation();
-			return previousPage.page > 0 ? previousPage : page->pageInformation();
+			const PageInformation position = previousPage.maxId > 0 ? previousPage : page->pageInformation();
+			return position.maxId > 0 ? position : PageInformation {};
 		}
 	}
 
@@ -1317,6 +1318,14 @@ void SearchTab::loadTags(SearchQuery query)
 	// Forget the previous pages if they are from another search
 	if (query != m_lastQuery) {
 		m_lastPages.clear();
+	}
+
+	// After endless scrolling, the last loaded page is not the one before the requested page
+	for (auto it = m_pages.constBegin(); it != m_pages.constEnd(); ++it) {
+		const PageInformation position = getDownloadPosition(it.key());
+		if (query == m_lastQuery && it.value().count() > 1 && position.page > 0) {
+			m_lastPages.insert(it.key(), position);
+		}
 	}
 
 	clear();

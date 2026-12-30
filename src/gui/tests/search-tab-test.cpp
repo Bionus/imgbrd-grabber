@@ -148,14 +148,40 @@ TEST_CASE("SearchTab")
 		tab.setSources(QList<Site*> { danbooru }); // The site of the pool does not have to be selected
 		testRetryAndGetPage<PoolTab>(tab, [&tab]() { tab.setPool(123, "gelbooru.com"); }, "pool%3A123");
 
-		// The download uses the loaded pool, even if another one is selected
+		// The download uses the loaded pool, even if the fields changed
 		QObject context;
 		DownloadQueryGroup group;
 		QObject::connect(&tab, &SearchTab::batchAddGroup, &context, [&group](const DownloadQueryGroup &g) { group = g; });
 		tab.setSite("danbooru.donmai.us");
+		tab.setImagesPerPage(50);
 		tab.getPage();
 		REQUIRE(group.site == gelbooru);
 		REQUIRE(group.query.tags == QStringList("pool:123"));
+		REQUIRE(group.perpage == 100);
+	}
+
+	SECTION("Reload a page past the limit after endless scrolling")
+	{
+		TestTab<TagTab> tab(profile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { gelbooru });
+		tab.setImagesPerPage(20); // Scrolling stops at incomplete pages
+		tab.setPostFilter(QStringList() << "no_such_tag"); // Do not load any thumbnail
+		tab.setPage(51);
+
+		for (int i = 0; i < 3; ++i) {
+			CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.xml");
+		}
+		tab.setTags("test");
+		REQUIRE(tab.waitForResults());
+		tab.nextPage();
+		REQUIRE(tab.waitForResults());
+		tab.endlessLoad();
+		REQUIRE(tab.lastPage("gelbooru.com")->page() == 53);
+		REQUIRE(tab.waitForResults());
+
+		tab.load();
+		REQUIRE(tab.lastPage("gelbooru.com")->page() == 52);
+		REQUIRE(tab.lastPage("gelbooru.com")->url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=20&pid=0&tags=test id%3A%3C3889484"));
 	}
 
 	SECTION("Download a page without a previous page")

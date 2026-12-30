@@ -149,7 +149,7 @@ void PoolTab::getPage()
 	}
 
 	const int total = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
-	const int perPage = qMax(total, ui->spinImagesPerPage->value());
+	const int perPage = unloaded ? total : qMax(total, page->imagesPerPage());
 	const QStringList postFiltering = postFilter(true);
 
 	DownloadQueryGroup group(m_settings, page->search(), ui->spinPage->value(), perPage, total, postFiltering, page->site());
