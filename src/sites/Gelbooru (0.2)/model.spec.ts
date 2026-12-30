@@ -21,6 +21,7 @@ describe("Gelbooru (0.2)", () => {
                     + '<div class="row"><a class="model" href="#">some model</a></div> '
                     + '<a class="tag-type-general" href="#">long hair</a> '
                     + '<a class="tag-type-general" href="#">long hair</a> '
+                    + '<a class="tag-type-general" href="#">constructor</a> '
                     + '<a class="metadata" href="#"> high res </a>'
                     + '</div><a class="model" href="#">outside</a></div>';
                 expect(parse(src).tags).toEqual([
@@ -28,6 +29,7 @@ describe("Gelbooru (0.2)", () => {
                     { name: "some character", type: "character" },
                     { name: "some model", type: "model" },
                     { name: "long hair", type: "general" },
+                    { name: "constructor", type: "general" },
                     { name: "high res", type: "meta" },
                 ]);
             });

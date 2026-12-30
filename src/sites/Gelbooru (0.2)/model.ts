@@ -45,7 +45,7 @@ function parseTagLinks(src: string): ITag[] {
             type = type || tagLinkClassMap[cls.toLowerCase()];
         }
         const name = match[2].replace(/<[^>]*>/g, "").trim();
-        if (!type || !name || name in uniques) {
+        if (!type || !name || Object.prototype.hasOwnProperty.call(uniques, name)) {
             continue;
         }
         tags.push({ name, type });
