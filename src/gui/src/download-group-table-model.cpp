@@ -132,6 +132,7 @@ bool DownloadGroupTableModel::setData(const QModelIndex &index, const QVariant &
 	download.progressVal = 0;
 	download.progressFinished = false;
 
+	const QVariant oldValue = data(index);
 	const QString val = value.toString();
 	bool isInt = false;
 	const int toInt = val.toInt(&isInt);
@@ -194,6 +195,11 @@ bool DownloadGroupTableModel::setData(const QModelIndex &index, const QVariant &
 		case 10:
 			download.galleriesCountAsOne = val != "false";
 			break;
+	}
+
+	// The previous page is only valid for the same tags, source, page and images per page
+	if (index.column() <= 4 && data(index) != oldValue) {
+		download.previousPage = {};
 	}
 
 	emit dataChanged(index, index, { role });

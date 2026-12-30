@@ -61,6 +61,7 @@ void JavascriptApi::fillUrlObject(const QJSValue &result, Site *site, PageUrl &r
 		url = result.property("url").toString();
 
 		ret.isPost = getPropertyOr(result, "method", QString()) == "POST";
+		ret.isContinuation = result.property("isContinuation").toBool();
 
 		if (result.hasProperty("data")) {
 			const QJSValue payload = result.property("data");

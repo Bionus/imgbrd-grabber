@@ -244,7 +244,9 @@ void TagTab::getPage()
 		}
 
 		const QStringList postFiltering = postFilter(true);
-		emit batchAddGroup(DownloadQueryGroup(m_settings, page->search(), ui->spinPage->value(), perPage, perPage, postFiltering, page->site()));
+		DownloadQueryGroup group(m_settings, page->search(), ui->spinPage->value(), perPage, perPage, postFiltering, page->site());
+		group.previousPage = getDownloadPosition(page->website());
+		emit batchAddGroup(group);
 	}
 }
 void TagTab::getAll()

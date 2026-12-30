@@ -3,11 +3,88 @@ const tagTypeMap: Record<string, string> = {
     "metadata": "meta",
 };
 
+// Realbooru: tag links in <div id="tagLink">, typed by their class
+const tagLinkClassMap: Record<string, string> = {
+    "tag-type-general": "general",
+    "general": "general",
+    "artist": "artist",
+    "copyright": "copyright",
+    "character": "character",
+    "model": "model",
+    "metadata": "meta",
+};
+
+function parseTagLinks(src: string): ITag[] {
+    const start = src.search(/<div[^>]*\sid=["']?tagLink["'\s>]/i);
+    if (start === -1) {
+        return [];
+    }
+
+    // Find the matching "</div>", taking nested divs into account
+    const divRx = /<(\/?)div\b[^>]*>/gi;
+    divRx.lastIndex = start;
+    let depth = 0;
+    let end = src.length;
+    let div: RegExpExecArray | null;
+    while ((div = divRx.exec(src)) !== null) {
+        depth += div[1] ? -1 : 1;
+        if (depth === 0) {
+            end = div.index;
+            break;
+        }
+    }
+    const block = src.substring(start, end);
+
+    const tags: ITag[] = [];
+    const uniques: Record<string, boolean> = {};
+    const rx = /<a\s[^>]*\bclass=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = rx.exec(block)) !== null) {
+        let type: string | undefined;
+        for (const cls of match[1].trim().split(/\s+/)) {
+            type = type || tagLinkClassMap[cls.toLowerCase()];
+        }
+        const name = match[2].replace(/<[^>]*>/g, "").trim();
+        if (!type || !name || Object.prototype.hasOwnProperty.call(uniques, name)) {
+            continue;
+        }
+        tags.push({ name, type });
+        uniques[name] = true;
+    }
+    return tags;
+}
+
+const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+function parseRealbooruDate(src: string): string | undefined {
+    // Realbooru: "Posted at Jan, 01 2025 by", with an optional time
+    const match = src.match(/Posted at\s+([a-z]{3})[a-z]*\.?,?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2}))?/i);
+    if (match) {
+        const month = months.indexOf(match[1].toLowerCase()) + 1;
+        if (month > 0) {
+            const pad = (val: string | number | undefined): string => ("0" + (val ?? 0)).slice(-2);
+            return match[3] + "/" + pad(month) + "/" + pad(match[2]) + " " + pad(match[4]) + ":" + pad(match[5]);
+        }
+    }
+
+    return undefined;
+}
+
+interface ITagInfo {
+    tag: string;
+    type: string;
+    count: number;
+}
+
 function completeImage(img: IImage): IImage {
     img.author = (img as any).owner;
 
     if ("tag_info" in img) {
-        const tagInfo: { tag: string; type: string; count: number }[] = img["tag_info"] as any;
+        // Some sites return a list of tags, others an object with the tag names as keys
+        const raw: ITagInfo[] | Record<string, Omit<ITagInfo, "tag">> = img["tag_info"] as any;
+        const tagInfo: ITagInfo[] = Array.isArray(raw)
+            ? raw
+            : Object.keys(raw).map((tag) => ({ tag, type: raw[tag].type, count: raw[tag].count }));
         img.tags = tagInfo.map((tag) => ({
             name: tag.tag,
             type: tagTypeMap[tag.type] || tag.type,
@@ -22,6 +99,68 @@ function completeImage(img: IImage): IImage {
     }
 
     return img;
+}
+
+// Number of posts that can be skipped using the page number
+const maxHtmlOffset = 20000;
+const maxApiOffset = 200000; // On most sites, further pages all return the same posts
+const maxGelbooruApiOffset = 1000; // Further pages return an error
+
+function isGelbooru(baseUrl: string): boolean {
+    return /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(baseUrl);
+}
+
+/**
+ * Get the ID that all the results of a page must be below, from the page before it or from the same page when reloading it.
+ * The IDs are "0" if that page had no results or could not be loaded.
+ */
+function getMaxId(page: number, previous: IPreviousSearch | undefined): string | undefined {
+    if (previous && previous.page === page - 1 && previous.minId !== "0") {
+        return previous.minId;
+    }
+    if (previous && previous.page === page && previous.maxId !== "0") {
+        return previous.maxIdP1;
+    }
+    return undefined;
+}
+
+/**
+ * Get the filter to add to a search to continue after the last ID of the previous page.
+ * It is empty if the page number can be used, or if the results are not sorted from the newest to the oldest ID.
+ */
+function getIdFilter(search: string, page: number, perPage: number, maxOffset: number, previous: IPreviousSearch | undefined): string {
+    if ((page - 1) * perPage <= maxOffset || /(?:^| )sort:(?!id:desc(?: |$))/i.test(search)) {
+        return "";
+    }
+    const maxId = getMaxId(page, previous);
+    if (maxId === undefined) {
+        throw new Error("You need valid previous page information to browse that far");
+    }
+    return " id:<" + maxId;
+}
+
+function getApiSearchUrl(api: string, query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined, suffix: string = ""): IRequest | IError {
+    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
+    if (/(?:^| )fav:(\d+)(?:$| )/.test(search)) {
+        return { error: api + " API cannot search favorites" };
+    }
+
+    try {
+        const maxOffset = isGelbooru(opts.baseUrl) ? maxGelbooruApiOffset : maxApiOffset;
+        const idFilter = getIdFilter(search, query.page, opts.limit, maxOffset, previous);
+        const pid = idFilter ? 0 : query.page - 1;
+        return {
+            url: "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + pid + "&tags=" + encodeURIComponent(search + idFilter) + suffix,
+            isContinuation: idFilter !== "",
+        };
+    } catch (e: any) {
+        return { error: e.message };
+    }
+}
+
+// The API returns this error as plain text
+function isApiPageTooFar(src: string): boolean {
+    return /^\s*Too deep!/i.test(src);
 }
 
 export const source: ISource = {
@@ -74,16 +213,14 @@ export const source: ISource = {
             auth: [],
             maxLimit: 100,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions): string | IError => {
-                    const page: number = query.page - 1;
-                    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
-                    const fav = search.match(/(?:^| )fav:(\d+)(?:$| )/);
-                    if (fav) {
-                        return { error: "XML API cannot search favorites" };
-                    }
-                    return "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + page + "&tags=" + encodeURIComponent(search);
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError => {
+                    return getApiSearchUrl("XML", query, opts, previous);
                 },
                 parse: (src: string): IParsedSearch | IError => {
+                    if (isApiPageTooFar(src)) {
+                        return { error: "Page too far" };
+                    }
+
                     const parsed = Grabber.parseXML(src);
                     if (!parsed) {
                         return { error: "Invalid XML response" };
@@ -125,16 +262,14 @@ export const source: ISource = {
             auth: [],
             maxLimit: 100,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions): string | IError => {
-                    const page: number = query.page - 1;
-                    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
-                    const fav = search.match(/(?:^| )fav:(\d+)(?:$| )/);
-                    if (fav) {
-                        return { error: "JSON API cannot search favorites" };
-                    }
-                    return "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + page + "&tags=" + encodeURIComponent(search) + "&json=1";
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError => {
+                    return getApiSearchUrl("JSON", query, opts, previous, "&json=1");
                 },
                 parse: (src: string): IParsedSearch | IError => {
+                    if (isApiPageTooFar(src)) {
+                        return { error: "Page too far" };
+                    }
+
                     let parsed = JSON.parse(src);
 
                     // Handle error messages
@@ -178,7 +313,7 @@ export const source: ISource = {
             auth: [],
             forcedLimit: 42,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): string | IError => {
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError | string => {
                     try {
                         const baseUrl = opts.baseUrl.replace("//api.", "//");
                         const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
@@ -187,15 +322,22 @@ export const source: ISource = {
                             const pagePart = Grabber.pageUrl(query.page, previous, 20000, "&pid={page}", "&pid={page}", " id:<{min}&p=1", (p: number) => (p - 1) * 50);
                             return baseUrl + "/index.php?page=favorites&s=view&id=" + fav[1] + pagePart;
                         } else {
-                            const pagePart = Grabber.pageUrl(query.page, previous, 20000, "&pid={page}", "&pid={page}", " id:<{min}&p=1", (p: number) => (p - 1) * 42);
-                            return baseUrl + "/index.php?page=post&s=list&tags=" + encodeURIComponent(search) + pagePart;
+                            // The API can have loaded the previous pages with another page size, so continue after the last ID like it does
+                            const isPastApiLimit = isGelbooru(baseUrl) && (query.page - 1) * opts.limit > maxGelbooruApiOffset;
+                            const maxOffset = isPastApiLimit && getMaxId(query.page, previous) !== undefined ? 0 : maxHtmlOffset;
+                            const idFilter = getIdFilter(search, query.page, 42, maxOffset, previous);
+                            const pid = idFilter ? 0 : (query.page - 1) * 42;
+                            return {
+                                url: baseUrl + "/index.php?page=post&s=list&tags=" + encodeURIComponent(search + idFilter) + "&pid=" + pid,
+                                isContinuation: idFilter !== "",
+                            };
                         }
                     } catch (e: any) {
                         return { error: e.message };
                     }
                 },
                 parse: (src: string): IParsedSearch | IError => {
-                    if (src.indexOf("Unable to search this deep") !== -1) {
+                    if (/Unable to (?:search|go) this deep/.test(src)) {
                         return { error: "Page too far" };
                     }
                     const pageCountRaw = Grabber.regexMatch('<a href="[^"]+pid=(?<page>\\d+)[^"]*"[^>]*>[^<]+</a>\\s*(?:<b>(?<page_2>\\d+)</b>\\s*)?(?:</div>|<br ?/>)|<a href="[^"]+pid=(?<page_3>\\d+)[^"]*"[^>]*>(?:&raquo;|>>)</a>', src);
@@ -222,12 +364,21 @@ export const source: ISource = {
                     return baseUrl + "/index.php?page=post&s=view&id=" + id;
                 },
                 parse: (src: string): IParsedDetails => {
-                    return {
+                    const details = {
                         tags: Grabber.regexToTags('<li class="tag-type-(?<type>[^"]+)">(?:[^<]*(?:<span[^>]*>[^<]*)?<a[^>]*>[^<]*</a>(?:[^<]*</span>)?)*[^<]*<a[^>]*>(?<name>[^<]*)</a>[^<]*<span[^>]*>(?<count>\\d+)</span>[^<]*</li>', src),
-                        imageUrl: Grabber.regexToConst("url", '<img[^>]+src="(?<url>[^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
+                        // The displayed image can be a sample, so prefer the link to the original file
+                        imageUrl: Grabber.regexToConst("url", '<a[^>]+href="(?<url>[^"]+)"[^>]*>\\s*Original image\\s*</a>', src)
+                            || Grabber.regexToConst("url", '<img[^>]+src="(?<url>[^"]+)"[^>]+onclick="Note\\.toggle\\(\\);"[^>]*/>', src),
                         createdAt: src.match(/>Posted:\s*([^<]+)</i)?.[1],
                         source: src.match(/>Source:\s*<a href="([^"]+)"/i)?.[1],
                     };
+                    if (details.tags.length === 0) {
+                        details.tags = parseTagLinks(src);
+                    }
+                    if (!details.createdAt) {
+                        details.createdAt = parseRealbooruDate(src);
+                    }
+                    return details;
                 },
             },
             endpoints: {

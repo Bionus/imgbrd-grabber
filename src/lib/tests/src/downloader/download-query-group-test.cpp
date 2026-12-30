@@ -60,6 +60,28 @@ TEST_CASE("DownloadQueryGroup")
 			REQUIRE(!dest.progressFinished);
 		}
 
+		SECTION("With a previous page")
+		{
+			DownloadQueryGroup original(QStringList() << "tags", 12, 100, 100, QStringList(), true, site, "filename", "path");
+			original.previousPage.page = 11;
+			original.previousPage.minId = 9007199254740993; // Not exact as a double
+			original.previousPage.maxId = 9007199254740995;
+			original.previousPage.minDate = "2025-01-01";
+			original.previousPage.maxDate = "2025-01-02";
+
+			QJsonObject json;
+			original.write(json);
+
+			DownloadQueryGroup dest;
+			REQUIRE(dest.read(json, &profile));
+
+			REQUIRE(dest.previousPage.page == 11);
+			REQUIRE(dest.previousPage.minId == 9007199254740993);
+			REQUIRE(dest.previousPage.maxId == 9007199254740995);
+			REQUIRE(dest.previousPage.minDate == QString("2025-01-01"));
+			REQUIRE(dest.previousPage.maxDate == QString("2025-01-02"));
+		}
+
 		SECTION("With -1 total")
 		{
 			DownloadQueryGroup original(QStringList() << "tags", 1, 20, -1, QStringList(), true, site, "filename", "path");

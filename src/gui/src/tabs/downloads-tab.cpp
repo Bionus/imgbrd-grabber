@@ -322,8 +322,13 @@ void DownloadsTab::addUnique()
 
 void DownloadsTab::batchAddGroup(const DownloadQueryGroup &values)
 {
-	// Ignore downloads already present in the list
-	if (m_groupBatchs.contains(values)) {
+	// Ignore downloads already present in the list, but use the new position if they have not started yet
+	const int index = m_groupBatchs.indexOf(values);
+	if (index >= 0) {
+		if (values.previousPage.page > 0 && m_groupBatchs[index].progressVal == 0 && !(m_getAll && m_batchPending.contains(index))) {
+			m_groupBatchs[index].previousPage = values.previousPage;
+			saveLinkListLater();
+		}
 		return;
 	}
 

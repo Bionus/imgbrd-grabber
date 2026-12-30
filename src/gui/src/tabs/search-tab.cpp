@@ -360,7 +360,11 @@ void SearchTab::finishedLoading(Page *page)
 		return;
 	}
 
-	m_lastPageInformation = page->pageInformation();
+	// Remember the last page of each site with results or links, as the next one can continue from it
+	const PageInformation pageInformation = page->pageInformation();
+	if (page->pageImageCount() > 0 || !pageInformation.nextPage.isEmpty() || !pageInformation.previousPage.isEmpty()) {
+		m_lastPages.insert(page->website(), pageInformation);
+	}
 
 	// Filter images depending on tabs
 	QList<QSharedPointer<Image>> validImages;
@@ -914,6 +918,24 @@ QList<QSharedPointer<Page>> SearchTab::getPagesToDownload()
 	return pages;
 }
 
+/**
+ * Get the previous page a download of the current page needs to start from the same post.
+ * It is empty if the current page number has not been loaded, or without any ID to start from.
+ */
+PageInformation SearchTab::getDownloadPosition(const QString &site) const
+{
+	for (const QSharedPointer<Page> &page : m_pages.value(site)) {
+		if (page->page() == ui_spinPage->value()) {
+			// Restored pages do not know their previous page, but can start from their own first post
+			const PageInformation &previousPage = page->lastPageInformation();
+			const PageInformation position = previousPage.maxId > 0 ? previousPage : page->pageInformation();
+			return position.maxId > 0 ? position : PageInformation {};
+		}
+	}
+
+	return {};
+}
+
 void SearchTab::addResultsImage(const QSharedPointer<Image> &img, Page *page, bool merge)
 {
 	// Skip invalid images (placeholders and similar)
@@ -1293,12 +1315,16 @@ void SearchTab::loadTags(SearchQuery query)
 		query.tags.append(m_settings->value("add").toString().trimmed().split(" ", Qt::SkipEmptyParts));
 	}
 
-	// Save previous pages
-	m_lastPages.clear();
-	for (Site *sel : qAsConst(m_selectedSources)) {
-		const QString &site = sel->url();
-		if (m_pages.contains(site)) {
-			m_lastPages.insert(site, m_pages[site].last());
+	// Forget the previous pages if they are from another search
+	if (query != m_lastQuery) {
+		m_lastPages.clear();
+	} else {
+		// After endless scrolling, use the page before the requested one instead of the last loaded one
+		for (auto it = m_pages.constBegin(); it != m_pages.constEnd(); ++it) {
+			const PageInformation position = getDownloadPosition(it.key());
+			if (it.value().count() > 1 && position.page == ui_spinPage->value() - 1) {
+				m_lastPages.insert(it.key(), position);
+			}
 		}
 	}
 
@@ -1386,9 +1412,12 @@ void SearchTab::loadPage()
 			query.urls = m_lastUrls.take(site->url());
 		}
 
+		// Previous page of this site, as the IDs of the other sites are not related
+		const PageInformation lastPage = m_lastPages.value(site->url());
+
 		// Load results
 		const QStringList postFiltering = postFilter(true);
-		Page *page = new Page(m_profile, site, m_sites.values(), query, currentPage, perPage, postFiltering, false, this, 0, m_lastPageInformation);
+		Page *page = new Page(m_profile, site, m_sites.values(), query, currentPage, perPage, postFiltering, false, this, 0, lastPage);
 		connect(page, &Page::finishedLoading, this, &SearchTab::finishedLoading);
 		connect(page, &Page::failedLoading, this, &SearchTab::failedLoading);
 		connect(page, &Page::httpsRedirect, this, &SearchTab::httpsRedirect);
@@ -1400,10 +1429,10 @@ void SearchTab::loadPage()
 		}
 
 		// Keep pointer to the new page
-		if (m_lastPages.contains(page->website())) {
-			page->setLastPage(m_lastPages[page->website()]->pageInformation());
-		}
 		if (!m_pages.contains(page->website())) {
+			if (lastPage.page > 0) {
+				page->setLastPage(lastPage);
+			}
 			m_pages.insert(page->website(), QList<QSharedPointer<Page>>());
 		}
 		m_pages[page->website()].append(QSharedPointer<Page>(page));

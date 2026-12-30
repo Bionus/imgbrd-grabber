@@ -209,6 +209,12 @@ interface IRequestBase {
      * Additional headers to pass to the query.
      */
     headers?: { [key: string]: string };
+
+    /**
+     * Whether this URL continues a search from the previous page's results instead of using the page number.
+     * The page and image counts returned for it must then start at the current page.
+     */
+    isContinuation?: boolean;
 }
 
 interface IRequestGet extends IRequestBase {

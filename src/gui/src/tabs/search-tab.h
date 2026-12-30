@@ -72,6 +72,7 @@ class SearchTab : public QWidget
 		FixedSizeGridLayout *createImagesLayout(QSettings *settings);
 		virtual void thumbnailContextMenu(QMenu *menu, const QSharedPointer<Image> &img);
 		QList<QSharedPointer<Page>> getPagesToDownload();
+		PageInformation getDownloadPosition(const QString &site) const;
 		QList<Site*> sourcesWithResults(bool eager = false);
 
 	protected slots:
@@ -152,7 +153,6 @@ class SearchTab : public QWidget
 		Profile *m_profile;
 		DownloadQueue *m_downloadQueue;
 		QString m_screenName;
-		PageInformation m_lastPageInformation;
 		const QMap<QString, Site*> &m_sites;
 		QMap<Image*, ImagePreview*> m_boutons;
 		QList<QUrl> m_selectedImages;
@@ -173,7 +173,7 @@ class SearchTab : public QWidget
 		QMap<ImagePreview*, QSharedPointer<Image>> m_thumbnailsLoading;
 		QList<QSharedPointer<Image>> m_images;
 		QMap<QString, QList<QSharedPointer<Page>>> m_pages;
-		QMap<QString, QSharedPointer<Page>> m_lastPages;
+		QMap<QString, PageInformation> m_lastPages;
 		QMap<Site*, QLabel*> m_siteLabels;
 		QMap<Site*, QVBoxLayout*> m_siteLayouts;
 		QMap<Page*, FixedSizeGridLayout*> m_layouts;

@@ -25,6 +25,7 @@ struct PageUrl
 	QMap<QString, QString> headers;
 	bool isPost = false;
 	QByteArray payload;
+	bool isContinuation = false; // Whether the results start after the previous page, instead of at the first one
 };
 
 struct ParsedPage

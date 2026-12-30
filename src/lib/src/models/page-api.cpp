@@ -22,6 +22,8 @@ PageApi::PageApi(Page *parentPage, Profile *profile, Site *site, Api *api, Searc
 	m_imagesCount = -1;
 	m_maxImagesCount = -1;
 	m_pagesCount = -1;
+	m_pageImageCount = 0;
+	m_filteredImageCount = 0;
 	m_imagesCountSafe = false;
 	m_pagesCountSafe = false;
 
@@ -45,10 +47,14 @@ PageInformation PageApi::pageInformation() const
 	return ret;
 }
 
+const PageInformation &PageApi::lastPageInformation() const { return m_lastPageInformation; }
+
 void PageApi::setLastPage(const PageInformation& info)
 {
 	m_lastPageInformation = info;
 
+	// Generate the URL again, as it can depend on the previous page
+	m_url.clear();
 	if (!info.nextPage.isEmpty() && info.page == m_page - 1) {
 		m_url = info.nextPage;
 	} else if (!info.previousPage.isEmpty() && info.page == m_page + 1) {
@@ -62,6 +68,7 @@ void PageApi::updateUrls()
 {
 	QString url;
 	m_errors.clear();
+	m_isContinuation = false;
 
 	// URL searches
 	if (m_query.urls.contains(m_api->getName())) {
@@ -89,6 +96,7 @@ void PageApi::updateUrls()
 		url = ret.url;
 		m_headers = ret.headers;
 		m_isPost = ret.isPost;
+		m_isContinuation = ret.isContinuation;
 		m_payload = ret.payload;
 	}
 
@@ -135,12 +143,10 @@ void PageApi::load(bool rateLimit, bool force)
 	}
 
 	// Reading reply and resetting vars
-	m_images.clear();
+	clear();
 	m_tags.clear();
 	m_loaded = false;
 	m_loading = true;
-	m_pageImageCount = 0;
-	m_filteredImageCount = 0;
 	m_imagesCount = -1;
 	m_maxImagesCount = -1;
 	m_pagesCount = -1;
@@ -166,6 +172,22 @@ bool PageApi::addImage(const QSharedPointer<Image> &img)
 	}
 
 	m_pageImageCount++;
+
+	// Include filtered images, as the next page can start from the last ID or date of this one
+	const qulonglong id = img->id();
+	if (id != 0 && (id < m_minId || m_minId == 0)) {
+		m_minId = id;
+	}
+	if (id > m_maxId) {
+		m_maxId = id;
+	}
+	const QString date = img->dateRaw();
+	if (!date.isEmpty() && (date < m_minDate || m_minDate.isEmpty())) {
+		m_minDate = date;
+	}
+	if (date > m_maxDate) {
+		m_maxDate = date;
+	}
 
 	QStringList filters = m_postFiltering.match(img->tokens(m_profile));
 	if (!filters.isEmpty()) {
@@ -283,6 +305,18 @@ void PageApi::parseActual()
 		m_loading = false;
 		emit finishedLoading(this, LoadResult::Error);
 		return;
+	}
+
+	// The counts of a continued search start at the current page, so add the previous ones
+	if (m_isContinuation) {
+		const int previousPages = m_page - 1;
+		if (page.pageCount >= 0) {
+			page.pageCount += previousPages;
+		}
+		if (page.imageCount >= 0) {
+			const int forcedLimit = m_api->forcedLimit();
+			page.imageCount += previousPages * (forcedLimit > 0 ? forcedLimit : m_imagesPerPage);
+		}
 	}
 
 	// Fill data from parsing result
@@ -414,6 +448,10 @@ void PageApi::clear()
 	m_images.clear();
 	m_pageImageCount = 0;
 	m_filteredImageCount = 0;
+	m_minId = 0;
+	m_maxId = 0;
+	m_minDate.clear();
+	m_maxDate.clear();
 }
 
 const QList<QSharedPointer<Image>> &PageApi::images() const { return m_images; }
@@ -503,46 +541,10 @@ int PageApi::maxPagesCount() const
 	return qCeil(static_cast<qreal>(m_maxImagesCount) / perPage);
 }
 
-qulonglong PageApi::maxId() const
-{
-	qulonglong maxId = 0;
-	for (const QSharedPointer<Image> &img : m_images) {
-		if (img->id() > maxId || maxId == 0) {
-			maxId = img->id();
-		}
-	}
-	return maxId;
-}
-qulonglong PageApi::minId() const
-{
-	qulonglong minId = 0;
-	for (const QSharedPointer<Image> &img : m_images) {
-		if (img->id() < minId || minId == 0) {
-			minId = img->id();
-		}
-	}
-	return minId;
-}
-QString PageApi::maxDate() const
-{
-	QString maxDate;
-	for (const QSharedPointer<Image> &img : m_images) {
-		if (img->dateRaw() > maxDate || maxDate.isEmpty()) {
-			maxDate = img->dateRaw();
-		}
-	}
-	return maxDate;
-}
-QString PageApi::minDate() const
-{
-	QString minDate;
-	for (const QSharedPointer<Image> &img : m_images) {
-		if (img->dateRaw() < minDate || minDate.isEmpty()) {
-			minDate = img->dateRaw();
-		}
-	}
-	return minDate;
-}
+qulonglong PageApi::maxId() const { return m_maxId; }
+qulonglong PageApi::minId() const { return m_minId; }
+QString PageApi::maxDate() const { return m_maxDate; }
+QString PageApi::minDate() const { return m_minDate; }
 
 void PageApi::setImageCount(int count, bool sure)
 {
