@@ -24,8 +24,8 @@
 #include "tags/tag-name-format.h"
 
 
-FilenameExecutionVisitor::FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings)
-	: FilenameVisitorJavaScript(settings), m_tokens(tokens), m_settings(settings)
+FilenameExecutionVisitor::FilenameExecutionVisitor(const QMap<QString, Token> &tokens, QSettings *settings, const QMap<QString, Token> *conditionTokens)
+	: FilenameVisitorJavaScript(settings), m_tokens(tokens), m_conditionTokens(conditionTokens ? *conditionTokens : tokens), m_settings(settings)
 {}
 
 void FilenameExecutionVisitor::setEscapeMethod(QString (*escapeMethod)(const QVariant &))
@@ -51,7 +51,7 @@ QString FilenameExecutionVisitor::run(const FilenameNodeRoot &node)
 
 void FilenameExecutionVisitor::visit(const FilenameNodeConditional &node)
 {
-	FilenameConditionVisitor conditionVisitor(m_tokens, m_settings);
+	FilenameConditionVisitor conditionVisitor(m_conditionTokens, m_settings);
 	bool valid = conditionVisitor.run(*node.condition);
 
 	if (valid && node.ifTrue != nullptr) {
@@ -257,14 +257,21 @@ QString FilenameExecutionVisitor::variableToString(const QString &name, QStringL
 	bool ignoreNamespace = options.contains("ignorenamespace");
 	bool includeNamespace = options.contains("includenamespace");
 	if (ignoreNamespace || includeNamespace) {
-		QStringList namespaces = m_tokens["all_namespaces"].value().toStringList();
+		// Merged tokens (such as "merged_artist") have the same namespace as their base token
+		const QString baseName = Token::settingsName(name);
+		QStringList namespaces;
+		if (baseName == "all") {
+			namespaces = m_tokens[name + "_namespaces"].value().toStringList();
+		}
+		while (namespaces.count() < val.count()) {
+			namespaces.append(baseName);
+		}
 
 		if (options.contains("ignorenamespace")) {
 			QStringList ignored = options["ignorenamespace"].split(' ');
 			QStringList filtered, filteredNamespaces;
 			for (int i = 0; i < val.count(); ++i) {
-				const QString &nspace = name == "all" ? namespaces[i] : name;
-				if (!ignored.contains(nspace)) {
+				if (!ignored.contains(namespaces[i])) {
 					filtered.append(val[i]);
 					filteredNamespaces.append(namespaces[i]);
 				}
@@ -280,7 +287,7 @@ QString FilenameExecutionVisitor::variableToString(const QString &name, QStringL
 
 			QStringList namespaced;
 			for (int i = 0; i < val.count(); ++i) {
-				const QString nspace = name == "all" ? namespaces[i] : name;
+				const QString &nspace = namespaces[i];
 				namespaced.append((!excluded.contains(nspace) ? nspace + ":" : QString()) + val[i]);
 			}
 			val = namespaced;
@@ -317,7 +324,7 @@ QString FilenameExecutionVisitor::variableToString(const QString &name, QStringL
 
 	// Separator
 	QString mainSeparator = m_settings->value("Save/separator", " ").toString();
-	QString tagSeparator = m_settings->value("Save/" + name + "_sep", mainSeparator).toString();
+	QString tagSeparator = m_settings->value("Save/" + Token::settingsName(name) + "_sep", mainSeparator).toString();
 	QString separator = options.value("separator", tagSeparator);
 	separator.replace("\\n", "\n").replace("\\r", "\r");
 

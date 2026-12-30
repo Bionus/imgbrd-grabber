@@ -1,8 +1,11 @@
 #include "file-utils.h"
 #include "logger.h"
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <QString>
 #include <QStringList>
 
@@ -47,6 +50,31 @@ bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite)
 	}
 
 	return true;
+}
+
+// Return the digest of the transferred bytes without rereading the working copy.
+QString prepareTemporaryFile(const QString &sourcePath, const QString &destination, QTemporaryFile &output)
+{
+	const QFileInfo target(destination);
+	output.setFileTemplate(target.dir().filePath(".grabber-XXXXXX." + target.suffix() + ".tmp"));
+	QFile source(sourcePath);
+	if (!source.open(QIODevice::ReadOnly) || !output.open()) {
+		return {};
+	}
+	const qint64 size = source.size();
+	QCryptographicHash digest(QCryptographicHash::Md5);
+	while (!source.atEnd()) {
+		const QByteArray chunk = source.read(1024 * 1024);
+		if (chunk.isEmpty() || output.write(chunk) != chunk.size()) {
+			return {};
+		}
+		digest.addData(chunk);
+	}
+	if (size <= 0 || source.error() != QFileDevice::NoError || output.pos() != size || !output.flush()) {
+		return {};
+	}
+	output.setPermissions(source.permissions());
+	return digest.result().toHex();
 }
 
 bool safeCopyFile(const QString &from, const QString &filePath, bool backup)

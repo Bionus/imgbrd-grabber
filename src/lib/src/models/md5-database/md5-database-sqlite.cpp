@@ -118,8 +118,24 @@ int Md5DatabaseSqlite::count() const
 	}
 
 	int idVal = m_countQuery.record().indexOf("cnt");
-	m_countQuery.next();
-	return m_countQuery.value(idVal).toInt();
+	const int count = m_countQuery.next() ? m_countQuery.value(idVal).toInt() : -1;
+	m_countQuery.finish();
+	return count;
+}
+
+QMultiHash<QString, QString> Md5DatabaseSqlite::getAll() const
+{
+	QMultiHash<QString, QString> entries;
+	QSqlQuery query(m_database);
+	query.setForwardOnly(true);
+	if (!query.exec(QStringLiteral("SELECT md5, path FROM md5s"))) {
+		log(QStringLiteral("Error reading the MD5 list: %1").arg(query.lastError().text()), Logger::Error);
+		return {};
+	}
+	while (query.next()) {
+		entries.insert(query.value(0).toString(), query.value(1).toString());
+	}
+	return entries;
 }
 
 void Md5DatabaseSqlite::setMd5s(const QMultiHash<QString, QString> &md5s)

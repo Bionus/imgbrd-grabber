@@ -87,7 +87,7 @@ void JsonPrinter::printObject(const QJsonObject &object) const
 
 QJsonObject JsonPrinter::serializeImage(const Image &image) const
 {
-	static const QStringList ignoreKeys = {"all", "allo", "allos", "all_namespaces", };
+	static const QStringList ignoreKeys = {"all", "allo", "allos", "all_namespaces", "gallery", };
 
 	QJsonObject jsObject;
 

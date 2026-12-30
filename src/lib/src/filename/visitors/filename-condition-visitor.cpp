@@ -88,6 +88,6 @@ void FilenameConditionVisitor::visit(const FilenameNodeConditionToken &node)
 		context = context[name].value<QMap<QString, Token>>();
 	}
 
-	QString last = var.last();
-	m_result = context.contains(last) && !isVariantEmpty(context[last].value());
+	const QVariant value = context.value(var.last()).value();
+	m_result = value.isValid() && !isVariantEmpty(value);
 }

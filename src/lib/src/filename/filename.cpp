@@ -1,10 +1,12 @@
 #include "filename/filename.h"
 #include <QCollator>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileInfoList>
 #include <QJSEngine>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 #include <utility>
@@ -33,10 +35,11 @@ Filename::Filename(QString format)
 	m_ast = FilenameCache::Get(m_format);
 }
 
-QList<Token> Filename::getReplace(const QString &key, const Token &token, QSettings *settings)
+QList<Token> Filename::getReplace(const QString &tokenName, const Token &token, QSettings *settings)
 {
 	QList<Token> ret;
 	QStringList value = token.value().toStringList();
+	const QString key = Token::settingsName(tokenName);
 
 	if (token.whatToDoDefault().isEmpty()) {
 		ret.append(Token(value));
@@ -87,22 +90,53 @@ QList<Token> Filename::getReplace(const QString &key, const Token &token, QSetti
 	return ret;
 }
 
+/**
+ * Make the date tokens fall back to the download date for posts without a date, so that they are always defined.
+ * Tokens that already have a valid date are kept as is.
+ *
+ * @param tokens The tokens to update.
+ * @param downloadDate The date to use if the post doesn't have one.
+ */
+void Filename::addDateFallbacks(QMap<QString, Token> &tokens, const QDateTime &downloadDate)
+{
+	static const QStringList keys { "date", "merged_date" };
+	for (const QString &key : keys) {
+		const Token original = tokens.value(key);
+		const QDateTime fallback = key == QLatin1String("merged_date") ? downloadDate.toUTC() : downloadDate; // Merged dates are always in UTC
+		tokens.insert(key, Token([original, fallback]() {
+			const QVariant val = original.value();
+			return val.toDateTime().isValid() ? val : QVariant(fallback);
+		}));
+	}
+}
+
 QList<QMap<QString, Token>> Filename::expandTokens(const QMap<QString, Token> &tokens, QSettings *settings) const
 {
 	QList<QMap<QString, Token>> ret;
 	ret.append(tokens);
 
 	const bool isJavascript = m_format.startsWith(QLatin1String("javascript:"));
+	QSet<QString> variables;
+	if (isJavascript) {
+		// Expanding both "artist" and "merged_artist" for a reference to just
+		// the latter would multiply the number of generated paths.
+		static const QRegularExpression identifier("[$\\w]+");
+		auto matches = identifier.globalMatch(m_format);
+		while (matches.hasNext()) {
+			variables.insert(matches.next().captured());
+		}
+	}
 	for (auto it = tokens.constBegin(); it != tokens.constEnd(); ++it) {
 		const QString &key = it.key();
 		const Token &token = it.value();
-		if (token.value().type() != QVariant::StringList) {
+
+		// Check if the token is used first, to avoid evaluating lazy tokens for nothing
+		const bool used = isJavascript ? (variables.contains(key) || variables.contains(key + "s")) : m_ast->tokens().contains(key);
+		if (!used) {
 			continue;
 		}
 
-		const bool hasToken = !isJavascript && m_ast->tokens().contains(key);
-		const bool hasVar = isJavascript && m_format.contains(key);
-		if (!hasToken && !hasVar) {
+		if (token.value().type() != QVariant::StringList) {
 			continue;
 		}
 
@@ -123,7 +157,7 @@ QList<QMap<QString, Token>> Filename::expandTokens(const QMap<QString, Token> &t
 
 QStringList Filename::path(const Image &img, Profile *profile, const QString &pth, int counter, PathFlags flags) const
 { return path(img.tokens(profile), profile, pth, counter, flags); }
-QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QString folder, int counter, PathFlags flags) const
+QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QString folder, int counter, PathFlags flags, const QDateTime &downloadDate) const
 {
 	if (m_ast->ast() == nullptr) {
 		return QStringList();
@@ -150,7 +184,7 @@ QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QStrin
 			}
 		}
 		if (!filenameOverride.format().isEmpty()) {
-			return filenameOverride.path(tokens, profile, folder, counter, flags & (~PathFlag::ConditionalFilenames));
+			return filenameOverride.path(tokens, profile, folder, counter, flags & (~PathFlag::ConditionalFilenames), downloadDate);
 		}
 	}
 
@@ -163,8 +197,12 @@ QStringList Filename::path(QMap<QString, Token> tokens, Profile *profile, QStrin
 	// Expand tokens into multiple filenames
 	QList<QMap<QString, Token>> replacesList = expandTokens(tokens, settings);
 
+	const QDateTime fallback = downloadDate.isValid() ? downloadDate : QDateTime::currentDateTime();
 	for (const auto &replaces : replacesList) {
-		FilenameExecutionVisitor executionVisitor(replaces, settings);
+		// Inline conditions, like conditional filename rules, need the actual post dates.
+		auto output = replaces;
+		addDateFallbacks(output, fallback);
+		FilenameExecutionVisitor executionVisitor(output, settings, &replaces);
 		executionVisitor.setEscapeMethod(m_escapeMethod);
 		executionVisitor.setKeepInvalidTokens(flags.testFlag(PathFlag::KeepInvalidTokens));
 		// TODO(Bionus): PathFlag::ExpandConditionals
@@ -327,7 +365,7 @@ bool Filename::isValid(Profile *profile, QString *error) const
 	}
 
 	// Looking for unknown tokens
-	QStringList knownTokens {"tags", "artist", "contributor", "general", "copyright", "character", "model", "photo_set", "species", "lore", "meta", "filename", "rating", "md5", "website", "websitename", "ext", "all", "id", "search", "search_(\\d+)", "allo", "date", "score", "count", "width", "height", "pool", "url_file", "url_page", "num", "name", "position", "current_date", "author", "authorid", "parentid", "grabber", "grabber_branch", "grabber_version" };
+	QStringList knownTokens {"tags", "artist", "contributor", "general", "copyright", "character", "model", "photo_set", "species", "lore", "meta", "filename", "rating", "md5", "website", "websitename", "websites", "websiteids", "websitenames", "merged_all", "merged_artist", "merged_copyright", "merged_character", "merged_model", "merged_species", "merged_meta", "merged_general", "merged_contributor", "merged_photo_set", "merged_lore", "merged_rating", "merged_date", "ext", "all", "id", "search", "search_(\\d+)", "allo", "date", "date_raw", "score", "count", "width", "height", "pool", "url_file", "url_page", "num", "name", "position", "current_date", "author", "authorid", "parentid", "grabber", "grabber_branch", "grabber_version" };
 	if (profile != nullptr) {
 		knownTokens.append(profile->getAdditionalTokens());
 		knownTokens.append(getCustoms(profile->getSettings()).keys());
@@ -414,7 +452,11 @@ int Filename::needExactTags(const QStringList &forcedTokens, const QStringList &
 		return 2;
 	}
 
-	const auto &toks = m_ast->tokens();
+	// Merged tokens (such as "merged_artist") need the same information as their base token
+	QSet<QString> toks;
+	for (const QString &token : m_ast->tokens()) {
+		toks.insert(Token::settingsName(token));
+	}
 
 	// If we need the filename and it is returned from the details page
 	if (toks.contains("filename") && forcedTokens.contains("filename")) {

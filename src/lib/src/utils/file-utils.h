@@ -5,7 +5,11 @@
 #include <QString>
 
 
+class QTemporaryFile;
+
+
 bool copyRecursively(QString srcFilePath, QString tgtFilePath, bool overwrite = false);
+QString prepareTemporaryFile(const QString &sourcePath, const QString &destination, QTemporaryFile &output);
 bool safeCopyFile(const QString &from, const QString &dest, bool backup = false);
 bool safeWriteFile(const QString &filePath, const QByteArray &data, bool backup = false);
 

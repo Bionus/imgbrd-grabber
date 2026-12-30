@@ -19,6 +19,14 @@ TEST_CASE("Md5DatabaseText")
 
 	QSettings settings("tests/resources/settings.ini", QSettings::IniFormat);
 
+	SECTION("A snapshot includes all files for the same MD5")
+	{
+		Md5DatabaseText md5s("tests/resources/md5s.txt", &settings);
+		const auto snapshot = md5s.getAll();
+		REQUIRE(snapshot.size() == 3);
+		REQUIRE(snapshot.count("5a105e8b9d40e1329780d62ea2265d8a") == 2);
+	}
+
 	SECTION("The constructor should load all the MD5s in memory")
 	{
 		Md5DatabaseText md5s("tests/resources/md5s.txt", &settings);

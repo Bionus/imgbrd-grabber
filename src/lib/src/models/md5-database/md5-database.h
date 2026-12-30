@@ -1,6 +1,7 @@
 #ifndef MD5_DATABASE_H
 #define MD5_DATABASE_H
 
+#include <QMultiHash>
 #include <QObject>
 #include <QPair>
 #include <QString>
@@ -23,6 +24,7 @@ class Md5Database : public QObject
 		virtual void add(const QString &md5, const QString &path) = 0;
 		virtual void remove(const QString &md5, const QString &path = {}) = 0;
 		virtual int count() const = 0;
+		virtual QMultiHash<QString, QString> getAll() const = 0;
 
 	protected:
 		QPair<QString, QString> action(const QString &md5, const QStringList &paths, QString action);
