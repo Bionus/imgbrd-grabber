@@ -1318,13 +1318,13 @@ void SearchTab::loadTags(SearchQuery query)
 	// Forget the previous pages if they are from another search
 	if (query != m_lastQuery) {
 		m_lastPages.clear();
-	}
-
-	// After endless scrolling, the last loaded page is not the one before the requested page
-	for (auto it = m_pages.constBegin(); it != m_pages.constEnd(); ++it) {
-		const PageInformation position = getDownloadPosition(it.key());
-		if (query == m_lastQuery && it.value().count() > 1 && position.page > 0) {
-			m_lastPages.insert(it.key(), position);
+	} else {
+		// After endless scrolling, use the page before the requested one instead of the last loaded one
+		for (auto it = m_pages.constBegin(); it != m_pages.constEnd(); ++it) {
+			const PageInformation position = getDownloadPosition(it.key());
+			if (it.value().count() > 1 && position.page == ui_spinPage->value() - 1) {
+				m_lastPages.insert(it.key(), position);
+			}
 		}
 	}
 
