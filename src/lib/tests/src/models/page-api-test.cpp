@@ -2,6 +2,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include "custom-network-access-manager.h"
+#include "models/api/api.h"
+#include "models/filtering/post-filter.h"
 #include "models/page.h"
 #include "models/page-api.h"
 #include "models/profile.h"
@@ -68,6 +70,83 @@ TEST_CASE("PageApi")
 		pageApi.setLastPage(prevPage.pageInformation());
 
 		REQUIRE(pageApi.url().toString() == QString("https://danbooru.donmai.us/posts.xml?limit=25&page=b0&tags=test tag&login=user&api_key=test-api-key"));
+	}
+
+	SECTION("ContinueSearchAfterFilteredPage")
+	{
+		Site *site = profile->getSites().value("gelbooru.com");
+		REQUIRE(site != nullptr);
+
+		const QStringList tags = QStringList() << "test" << "tag";
+		const PostFilter filter(QStringList() << "rating:explicit");
+		Page page(profile, site, sites, tags);
+
+		// All the images of the page are filtered
+		PageApi previous(&page, profile, site, site->getApis().first(), tags, 11, 100, filter);
+		QSignalSpy previousSpy(&previous, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.xml");
+		previous.load();
+		REQUIRE(previousSpy.wait());
+		REQUIRE(previous.images().isEmpty());
+		REQUIRE(previous.filteredImageCount() == 20);
+		REQUIRE(previous.imagesCount() == 2249332);
+
+		// Their IDs and dates are still known
+		const PageInformation information = previous.pageInformation();
+		REQUIRE(information.minId == 3889484);
+		REQUIRE(information.maxId == 3889506);
+		REQUIRE(!information.minDate.isEmpty());
+		REQUIRE(information.minDate <= information.maxDate);
+
+		// The next page starts after the last ID
+		PageApi next(&page, profile, site, site->getApis().first(), tags, 12, 100, filter);
+		next.setLastPage(information);
+		REQUIRE(next.url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test tag id:<3889484"));
+
+		// Its counts include the previous pages
+		QSignalSpy nextSpy(&next, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.xml");
+		next.load();
+		REQUIRE(nextSpy.wait());
+		REQUIRE(next.imagesCount() == 2249332 + 11 * 100);
+		REQUIRE(next.pagesCount() == 22494 + 11);
+		REQUIRE(next.hasNext());
+
+		// No IDs are kept once the page is cleared
+		next.clear();
+		REQUIRE(next.pageInformation().minId == 0);
+		REQUIRE(next.pageInformation().maxId == 0);
+	}
+
+	SECTION("ContinueSearchPageCount")
+	{
+		Site *site = profile->getSites().value("gelbooru.com");
+		REQUIRE(site != nullptr);
+
+		Api *api = nullptr;
+		for (Api *siteApi : site->getApis()) {
+			if (siteApi->getName() == QLatin1String("Html")) {
+				api = siteApi;
+			}
+		}
+		REQUIRE(api != nullptr);
+
+		PageInformation information {};
+		information.page = 477;
+		information.minId = 1234;
+
+		const QStringList tags = QStringList() << "test" << "tag";
+		Page page(profile, site, sites, tags);
+		PageApi pageApi(&page, profile, site, api, tags, 478, 100, PostFilter(), false, nullptr, 0, information);
+		REQUIRE(pageApi.url().toString() == QString("https://gelbooru.com/index.php?page=post&s=list&tags=test tag id:<1234&pid=0"));
+
+		// The site has 53555 pages left, including this one
+		QSignalSpy spy(&pageApi, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.html");
+		pageApi.load();
+		REQUIRE(spy.wait());
+		REQUIRE(pageApi.pagesCount() == 53555 + 477);
+		REQUIRE(pageApi.hasNext());
 	}
 
 	SECTION("RateLimitRetriesAreBounded")

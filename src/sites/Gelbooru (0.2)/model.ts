@@ -101,6 +101,46 @@ function completeImage(img: IImage): IImage {
     return img;
 }
 
+// Gelbooru refuses to go past these numbers of posts, for the API and the HTML pages respectively
+const maxApiOffset = 1000;
+const maxHtmlOffset = 20000;
+
+/**
+ * Get the filter to add to a search to continue after the last ID of the previous page.
+ * It is empty if the page number can be used, or if the results are not sorted from the newest to the oldest ID.
+ */
+function getIdFilter(search: string, page: number, perPage: number, maxOffset: number, previous: IPreviousSearch | undefined): string {
+    if (/(?:^| )sort:(?!id:desc(?: |$))/i.test(search)) {
+        return "";
+    }
+    return Grabber.pageUrl(page, previous, maxOffset, "", "", " id:<{min}", (p: number) => (p - 1) * perPage);
+}
+
+function getApiSearchUrl(api: string, query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined, suffix: string = ""): IRequest | IError {
+    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
+    if (/(?:^| )fav:(\d+)(?:$| )/.test(search)) {
+        return { error: api + " API cannot search favorites" };
+    }
+
+    // Other Gelbooru 0.2 sites do not limit their API
+    const maxOffset = /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(opts.baseUrl) ? maxApiOffset : -1;
+    try {
+        const idFilter = getIdFilter(search, query.page, opts.limit, maxOffset, previous);
+        const pid = idFilter ? 0 : query.page - 1;
+        return {
+            url: "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + pid + "&tags=" + encodeURIComponent(search + idFilter) + suffix,
+            isContinuation: idFilter !== "",
+        };
+    } catch (e: any) {
+        return { error: e.message };
+    }
+}
+
+// The API returns this error as plain text
+function isApiPageTooFar(src: string): boolean {
+    return /^\s*Too deep!/i.test(src);
+}
+
 export const source: ISource = {
     name: "Gelbooru (0.2)",
     modifiers: ["rating:general", "rating:safe", "rating:questionable", "rating:explicit", "user:", "fav:", "fastfav:", "md5:", "source:", "id:", "width:", "height:", "score:", "mpixels:", "filesize:", "date:", "gentags:", "arttags:", "chartags:", "copytags:", "approver:", "parent:", "sub:", "order:id", "order:id_desc", "order:score", "order:score_asc", "order:mpixels", "order:mpixels_asc", "order:filesize", "order:landscape", "order:portrait", "order:favcount", "order:rank", "parent:none", "unlocked:rating", "sort:updated", "sort:id", "sort:score", "sort:rating", "sort:user", "sort:height", "sort:width", "sort:parent", "sort:source", "sort:updated"],
@@ -151,16 +191,14 @@ export const source: ISource = {
             auth: [],
             maxLimit: 100,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions): string | IError => {
-                    const page: number = query.page - 1;
-                    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
-                    const fav = search.match(/(?:^| )fav:(\d+)(?:$| )/);
-                    if (fav) {
-                        return { error: "XML API cannot search favorites" };
-                    }
-                    return "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + page + "&tags=" + encodeURIComponent(search);
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError => {
+                    return getApiSearchUrl("XML", query, opts, previous);
                 },
                 parse: (src: string): IParsedSearch | IError => {
+                    if (isApiPageTooFar(src)) {
+                        return { error: "Page too far" };
+                    }
+
                     const parsed = Grabber.parseXML(src);
                     if (!parsed) {
                         return { error: "Invalid XML response" };
@@ -202,16 +240,14 @@ export const source: ISource = {
             auth: [],
             maxLimit: 100,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions): string | IError => {
-                    const page: number = query.page - 1;
-                    const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
-                    const fav = search.match(/(?:^| )fav:(\d+)(?:$| )/);
-                    if (fav) {
-                        return { error: "JSON API cannot search favorites" };
-                    }
-                    return "/index.php?page=dapi&s=post&q=index&limit=" + opts.limit + "&pid=" + page + "&tags=" + encodeURIComponent(search) + "&json=1";
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError => {
+                    return getApiSearchUrl("JSON", query, opts, previous, "&json=1");
                 },
                 parse: (src: string): IParsedSearch | IError => {
+                    if (isApiPageTooFar(src)) {
+                        return { error: "Page too far" };
+                    }
+
                     let parsed = JSON.parse(src);
 
                     // Handle error messages
@@ -255,7 +291,7 @@ export const source: ISource = {
             auth: [],
             forcedLimit: 42,
             search: {
-                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): string | IError => {
+                url: (query: ISearchQuery, opts: IUrlOptions, previous: IPreviousSearch | undefined): IRequest | IError | string => {
                     try {
                         const baseUrl = opts.baseUrl.replace("//api.", "//");
                         const search: string = query.search.replace(/(^| )order:/gi, "$1sort:");
@@ -264,15 +300,19 @@ export const source: ISource = {
                             const pagePart = Grabber.pageUrl(query.page, previous, 20000, "&pid={page}", "&pid={page}", " id:<{min}&p=1", (p: number) => (p - 1) * 50);
                             return baseUrl + "/index.php?page=favorites&s=view&id=" + fav[1] + pagePart;
                         } else {
-                            const pagePart = Grabber.pageUrl(query.page, previous, 20000, "&pid={page}", "&pid={page}", " id:<{min}&p=1", (p: number) => (p - 1) * 42);
-                            return baseUrl + "/index.php?page=post&s=list&tags=" + encodeURIComponent(search) + pagePart;
+                            const idFilter = getIdFilter(search, query.page, 42, maxHtmlOffset, previous);
+                            const pid = idFilter ? 0 : (query.page - 1) * 42;
+                            return {
+                                url: baseUrl + "/index.php?page=post&s=list&tags=" + encodeURIComponent(search + idFilter) + "&pid=" + pid,
+                                isContinuation: idFilter !== "",
+                            };
                         }
                     } catch (e: any) {
                         return { error: e.message };
                     }
                 },
                 parse: (src: string): IParsedSearch | IError => {
-                    if (src.indexOf("Unable to search this deep") !== -1) {
+                    if (/Unable to (?:search|go) this deep/.test(src)) {
                         return { error: "Page too far" };
                     }
                     const pageCountRaw = Grabber.regexMatch('<a href="[^"]+pid=(?<page>\\d+)[^"]*"[^>]*>[^<]+</a>\\s*(?:<b>(?<page_2>\\d+)</b>\\s*)?(?:</div>|<br ?/>)|<a href="[^"]+pid=(?<page_3>\\d+)[^"]*"[^>]*>(?:&raquo;|>>)</a>', src);
