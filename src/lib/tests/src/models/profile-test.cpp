@@ -3,7 +3,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QScopedPointer>
+#include <QSettings>
+#include <QTemporaryDir>
 #include "models/profile.h"
 #include "catch.h"
 #include "source-helpers.h"
@@ -101,6 +104,43 @@ TEST_CASE("Profile")
 
 		REQUIRE(QDir(tempPath).exists());
 		REQUIRE(tempPath.contains("Grabber"));
+	}
+
+	SECTION("Purge temporary files")
+	{
+		QTemporaryDir temp;
+		REQUIRE(temp.isValid());
+		profile->getSettings()->setValue("tempPathOverride", temp.path());
+		const auto resetTempPath = qScopeGuard([&] { profile->getSettings()->remove("tempPathOverride"); });
+
+		const QString file = temp.filePath("download.tmp");
+		const QString workDir = GENERATE("grabber-save-abc123", "grabber-ugoira-abc123", "grabber-metadata-abc123");
+		const QString workFile = temp.filePath(workDir + "/image.jpg");
+		const QString otherFile = temp.filePath("save-photos/image.jpg");
+		REQUIRE(QDir(temp.path()).mkdir(workDir));
+		REQUIRE(QDir(temp.path()).mkdir("save-photos"));
+		for (const QString &path : { file, workFile, otherFile }) {
+			QFile output(path);
+			REQUIRE(output.open(QFile::WriteOnly));
+			REQUIRE(output.write("test") == 4);
+		}
+
+		// A negative age makes entries created just now old enough to be purged
+		const int keep = 60 * 60;
+		const int purge = -60 * 60;
+
+		profile->purgeTemp(keep, keep);
+		REQUIRE(QFile::exists(file));
+		REQUIRE(QFile::exists(workFile));
+
+		// Files and work directories have separate age limits.
+		profile->purgeTemp(purge, keep);
+		REQUIRE(!QFile::exists(file));
+		REQUIRE(QFile::exists(workFile));
+
+		profile->purgeTemp(keep, purge);
+		REQUIRE(!QFile::exists(temp.filePath(workDir)));
+		REQUIRE(QFile::exists(otherFile));
 	}
 
 	#ifndef Q_OS_WIN

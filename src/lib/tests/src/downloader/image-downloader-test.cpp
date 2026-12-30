@@ -308,7 +308,7 @@ TEST_CASE("ImageDownloader")
 		ImageDownloader downloader(profile, img, "something.%ext%", "tests/resources/tmp", 1, false, false, nullptr, true, false);
 
 		QList<ImageSaveResult> expected;
-		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/something.jpg.tmp"), Image::Size::Full, Image::SaveResult::AlreadyExistsMd5 });
+		expected.append({ QDir::toNativeSeparators("tests/resources/tmp/something.jpg"), Image::Size::Full, Image::SaveResult::AlreadyExistsMd5 });
 
 		profile->getSettings()->setValue("Save/md5Duplicates", "ignore");
 		profile->getSettings()->setValue("Save/md5DuplicatesSameDir", "save");
@@ -325,7 +325,7 @@ TEST_CASE("ImageDownloader")
 		ImageDownloader downloader(profile, img, "something.%ext%", "tests/resources", 1, false, false, nullptr, true, false);
 
 		QList<ImageSaveResult> expected;
-		expected.append({ QDir::toNativeSeparators("tests/resources/something.jpg.tmp"), Image::Size::Full, Image::SaveResult::AlreadyExistsMd5 });
+		expected.append({ QDir::toNativeSeparators("tests/resources/something.jpg"), Image::Size::Full, Image::SaveResult::AlreadyExistsMd5 });
 
 		profile->getSettings()->setValue("Save/md5Duplicates", "save");
 		profile->getSettings()->setValue("Save/md5DuplicatesSameDir", "ignore");
@@ -376,6 +376,38 @@ TEST_CASE("ImageDownloader")
 		REQUIRE(profile->md5Exists(img->md5()).contains(added));
 		REQUIRE(QFile::remove(existing));
 		REQUIRE(QFile::remove(added));
+	}
+
+	SECTION("Process new files in the temporary directory when one is set")
+	{
+		QDir workRoot("tests/resources/tmp-work");
+		REQUIRE(workRoot.removeRecursively());
+		REQUIRE(workRoot.mkpath("."));
+		profile->getSettings()->setValue("tempPathOverride", workRoot.absolutePath());
+
+		// Writing next to the destination ("<destination>.tmp") would fail, since a directory is in the way
+		QDir destDir("tests/resources/tmp");
+		REQUIRE(QDir(destDir.filePath("added.jpg.tmp")).removeRecursively());
+		REQUIRE(destDir.mkdir("added.jpg.tmp"));
+
+		auto img = createImage(profile, site);
+		const QString added = QDir::toNativeSeparators("tests/resources/tmp/added.jpg");
+		const QString existing = QDir::toNativeSeparators("tests/resources/tmp/existing.jpg");
+		REQUIRE(QFile("tests/resources/image_1x1.png").copy(existing));
+
+		ImageDownloader downloader(profile, img, QStringList { added, existing }, 1, false, false, nullptr, false);
+		const QList<ImageSaveResult> expected {
+			{ added, Image::Size::Full, Image::SaveResult::Saved },
+			{ existing, Image::Size::Full, Image::SaveResult::AlreadyExistsDisk },
+		};
+		assertDownload(profile, img, &downloader, expected, true);
+		profile->getSettings()->remove("tempPathOverride");
+		REQUIRE(destDir.rmdir("added.jpg.tmp"));
+
+		// Nothing is left behind, neither in the temporary directory nor at the destination
+		REQUIRE(workRoot.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+		REQUIRE(destDir.entryList(QDir::Files).isEmpty());
+		REQUIRE(workRoot.removeRecursively());
 	}
 
 	SECTION("Skip details")

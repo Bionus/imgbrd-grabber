@@ -332,7 +332,7 @@ QString Profile::tempPath() const
 	return tmp + QDir::separator() + subDir;
 }
 
-void Profile::purgeTemp(int maxAge) const
+void Profile::purgeTemp(int maxAge, int maxWorkDirAge) const
 {
 	const QDir tempDir(tempPath());
 	const QFileInfoList tempFiles = tempDir.entryInfoList(QDir::Files);
@@ -351,7 +351,20 @@ void Profile::purgeTemp(int maxAge) const
 		}
 	}
 
-	log(QString("Temp directory purged of %1/%2 files (%3 failed)").arg(purged).arg(tempFiles.count()).arg(failed), Logger::Info);
+	// Work directories are left behind when Grabber closes during a save, a ugoira conversion or a metadata update.
+	// The user can choose any temporary directory, so only match the names used by Grabber.
+	const QFileInfoList workDirs = tempDir.entryInfoList({ "grabber-save-*", "grabber-ugoira-*", "grabber-metadata-*" }, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+	const QDateTime maxWorkDir = QDateTime::currentDateTime().addSecs(-maxWorkDirAge);
+
+	int purgedDirs = 0;
+	for (const QFileInfo &workDir : workDirs) {
+		if (workDir.lastModified() < maxWorkDir) {
+			const bool removed = QDir(workDir.absoluteFilePath()).removeRecursively();
+			(removed ? purgedDirs : failed)++;
+		}
+	}
+
+	log(QString("Temp directory purged of %1/%2 files and %3/%4 work directories (%5 failed)").arg(purged).arg(tempFiles.count()).arg(purgedDirs).arg(workDirs.count()).arg(failed), Logger::Info);
 }
 
 void Profile::addFavorite(const Favorite &fav)
