@@ -33,7 +33,7 @@ bool createZip(const QString &filePath, const QHash<QString, QString> &files)
 	return true;
 }
 
-bool unzipFile(const QString &filePath, const QString &destinationDir)
+bool unzipFile(const QString &filePath, const QString &destinationDir, bool flatOnly)
 {
 	QDir dir(destinationDir);
 	if (!dir.exists() && !QDir().mkpath(destinationDir)) {
@@ -63,11 +63,20 @@ bool unzipFile(const QString &filePath, const QString &destinationDir)
 			return false;
 		}
 
-		// Extract the file
+		// Ugoira frames must be plain files in the extraction directory.
+		const QString name = QString::fromUtf8(file_stat.m_filename);
+		if (flatOnly && (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains(':'))) {
+			log(QStringLiteral("Invalid filename in ugoira ZIP"), Logger::Error);
+			mz_zip_reader_end(&zip_archive);
+			return false;
+		}
+
 		if (mz_zip_reader_is_file_a_directory(&zip_archive, i)) {
-			dir.mkpath(QString(file_stat.m_filename));
-		} else {
-			mz_zip_reader_extract_file_to_file(&zip_archive, file_stat.m_filename, dir.filePath(file_stat.m_filename).toStdString().c_str(), 0);
+			dir.mkpath(name);
+		} else if (!mz_zip_reader_extract_to_file(&zip_archive, i, dir.filePath(name).toStdString().c_str(), 0)) {
+			log(QStringLiteral("Could not extract ZIP entry %1").arg(i), Logger::Error);
+			mz_zip_reader_end(&zip_archive);
+			return false;
 		}
 	}
 

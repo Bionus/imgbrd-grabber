@@ -3,9 +3,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include "functions.h"
 #include "logger.h"
+#include "utils/webp.h"
 #include "utils/zip.h"
 
 
@@ -93,6 +95,27 @@ QString FFmpeg::remux(const QString &file, const QString &extension, bool overwr
 	return destination;
 }
 
+static QStringList ugoiraEncodingOptions(const QString &extension, qsizetype frameCount, int finalDelay)
+{
+	if (extension == QStringLiteral("gif")) {
+		return { "-filter_complex", "[0:v]split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-fps_mode", "passthrough", "-final_delay", QString::number(finalDelay / 10) };
+	}
+	if (extension == QStringLiteral("apng")) {
+		return { "-vf", "format=rgba", "-c:v", "apng", "-plays", "0", "-fps_mode", "passthrough", "-final_delay", QString::number(finalDelay) + "/1000" };
+	}
+	if (extension == QStringLiteral("webp")) {
+		return { "-c:v", "libwebp_anim", "-pix_fmt", "yuva420p", "-lossless", "0", "-compression_level", "5", "-quality", "100", "-loop", "0", "-fps_mode", "passthrough" };
+	}
+
+	// Matroska and WebM also need an explicit duration for the last packet.
+	// All earlier durations are the distance to the next timestamp, in milliseconds.
+	QStringList params = extension == QStringLiteral("webm")
+		? QStringList { "-c:v", "libvpx-vp9", "-lossless", "0", "-crf", "15", "-b", "0", "-fps_mode", "passthrough" }
+		: QStringList { "-c:v", "copy" };
+	params.append({ "-bsf:v", QStringLiteral("setts=duration=if(eq(N\\,%1)\\,%2\\,NEXT_PTS-PTS)").arg(frameCount - 1).arg(finalDelay) });
+	return params;
+}
+
 QString FFmpeg::convertUgoira(const QString &file, const QList<QPair<QString, int>> &frameInformation, const QString &extension, bool overwrite, bool deleteOriginal, int msecs)
 {
 	// Since the method takes an extension, build an absolute path to the input file with that extension
@@ -113,9 +136,14 @@ QString FFmpeg::convertUgoira(const QString &file, const QList<QPair<QString, in
 		return file;
 	}
 
+	if (frameInformation.isEmpty()) {
+		log(QStringLiteral("No ugoira frame timings available for `%1`, keeping the ZIP").arg(file), Logger::Warning);
+		return file;
+	}
+
 	// Extract the ugoira ZIP file
 	QTemporaryDir tmpDir;
-	if (!tmpDir.isValid() || !unzipFile(file, tmpDir.path())) {
+	if (!tmpDir.isValid() || !unzipFile(file, tmpDir.path(), true)) {
 		log(QStringLiteral("Could not extract ugoira ZIP file `%1` into directory: `%2`").arg(file, destination), Logger::Error);
 		return file;
 	}
@@ -134,32 +162,73 @@ QString FFmpeg::convertUgoira(const QString &file, const QList<QPair<QString, in
 		log(QStringLiteral("Could not create temporary ffconcat file: `%1`").arg(ffconcatFile.fileName()), Logger::Error);
 		return file;
 	}
+	// The concat demuxer requires -safe 0 for per-file options. Only allow
+	// simple local filenames, including those supplied by the metadata API.
+	static const QRegularExpression safeName(QStringLiteral("\\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\\z"));
+	const bool webp = extension == QStringLiteral("webp");
+	const bool gif = extension == QStringLiteral("gif");
+	constexpr int frameInterval = 40;
+	QList<int> delays;
+	qint64 elapsed = 0;
+	qint64 encoded = 0;
+	int duration = 0;
 	QString ffconcat = "ffconcat version 1.0\n";
-	for (const auto &frame : frameInformation) {
-		ffconcat += "file " + (frame.first.isEmpty() ? frameFiles.takeFirst() : frame.first) + '\n';
-		ffconcat += "duration " + QString::number(float(frame.second) / 1000) + '\n';
+	for (qsizetype i = 0; i < frameInformation.size(); ++i) {
+		const auto &frame = frameInformation.at(i);
+		const QString &name = frame.first.isEmpty() ? frameFiles.at(i) : frame.first;
+		if (!safeName.match(name).hasMatch() || frame.second <= 0) {
+			log(QStringLiteral("Invalid ugoira frame name or delay at frame %1").arg(i), Logger::Error);
+			return file;
+		}
+		ffconcat += "file " + name + '\n';
+		duration = frame.second;
+		if (webp) {
+			// libwebp_anim estimates the final delay. Restore exact timings after encoding.
+			duration = frameInterval;
+			delays.append(frame.second);
+		} else {
+			// The default 25 fps input time base rounds timestamps to multiples of 40 ms.
+			ffconcat += "option framerate 1000\n";
+			if (gif) {
+				// Round cumulative timestamps to centiseconds so errors do not accumulate.
+				elapsed += frame.second;
+				const qint64 ticks = qMax<qint64>(1, (elapsed + 5) / 10 - encoded);
+				if (ticks > 65535) {
+					log(QStringLiteral("Ugoira frame delay exceeds the GIF limit"), Logger::Error);
+					return file;
+				}
+				encoded += ticks;
+				duration = int(ticks * 10);
+			}
+		}
+		ffconcat += "duration " + QString::number(duration / 1000.0, 'f', 3) + '\n';
 	}
-	ffconcatFile.write(ffconcat.toUtf8());
+	const QByteArray manifest = ffconcat.toUtf8();
+	if (ffconcatFile.write(manifest) != manifest.size() || !ffconcatFile.flush()) {
+		log(QStringLiteral("Could not write temporary ffconcat file: `%1`").arg(ffconcatFile.fileName()), Logger::Error);
+		return file;
+	}
 	ffconcatFile.close();
 
 	// Build the params
-	QStringList params = { overwrite ? "-y" : "-n", "-loglevel", "error", "-i", ffconcatFile.fileName() };
-	if (extension == QStringLiteral("gif")) {
-		params.append({ "-filter_complex", "[0:v]split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-fps_mode", "passthrough" });
-	} else if (extension == QStringLiteral("apng")) {
-		params.append({ "-vf", "format=rgba", "-c:v", "apng", "-plays", "0", "-fps_mode", "passthrough" });
-	} else if (extension == QStringLiteral("webp")) {
-		params.append({ "-c:v", "libwebp_anim", "-pix_fmt", "yuva420p", "-lossless", "0", "-compression_level", "5", "-quality", "100", "-loop", "0", "-fps_mode", "passthrough" });
-	} else if (extension == QStringLiteral("webm")) {
-		params.append({ "-c:v", "libvpx-vp9", "-lossless", "0", "-crf", "15", "-b", "0", "-fps_mode", "passthrough" });
-	} else {
-		params.append({ "-c:v", "copy" });
-	}
+	QStringList params = { overwrite ? "-y" : "-n", "-loglevel", "error", "-xerror", "-protocol_whitelist", "file", "-safe", "0", "-i", ffconcatFile.fileName() };
+	params.append(ugoiraEncodingOptions(extension, frameInformation.size(), duration));
 	params.append(destination);
 
-	// Execute the conversion command
-	if (!executeConvert(file, destination, deleteOriginal, params, msecs)) {
+	// Keep the ZIP until both encoding and timing restoration have succeeded.
+	if (!executeConvert(file, destination, false, params, msecs)) {
 		return file;
+	}
+	if (webp) {
+		QFile output(destination);
+		if (!output.open(QIODevice::ReadWrite | QIODevice::ExistingOnly) || !setWebpFrameDelays(output, delays, frameInterval) || !output.flush()) {
+			output.remove();
+			log(QStringLiteral("Could not restore ugoira frame timings in `%1`, keeping the ZIP").arg(destination), Logger::Error);
+			return file;
+		}
+	}
+	if (deleteOriginal) {
+		QFile::remove(file);
 	}
 	return destination;
 }
