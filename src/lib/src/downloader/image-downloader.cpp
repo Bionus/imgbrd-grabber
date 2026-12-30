@@ -512,7 +512,7 @@ ImageSaveResult ImageDownloader::retryUgoiraConversion(const QString &path)
 
 	// Verify a private copy before converting. Even a registered filename can
 	// point to a different ZIP.
-	QTemporaryDir temp(QDir(m_profile->tempPath()).filePath("ugoira-XXXXXX"));
+	QTemporaryDir temp(QDir(m_profile->tempPath()).filePath("grabber-ugoira-XXXXXX"));
 	const QString zip = temp.filePath("input.zip");
 	if (!temp.isValid() || !QFile::copy(path, zip)) {
 		log(QStringLiteral("Could not copy ugoira ZIP `%1` for conversion").arg(path), Logger::Error);
