@@ -34,7 +34,8 @@ bool PackLoader::start(bool login)
 	}
 
 	// Add the first results page
-	m_pendingPages.enqueue(new Page(m_profile, m_site, { m_site }, m_query.query, page, m_query.perpage, m_query.postFiltering, false, nullptr));
+	const PageInformation previousPage = page == m_query.page ? m_query.previousPage : PageInformation {};
+	m_pendingPages.enqueue(new Page(m_profile, m_site, { m_site }, m_query.query, page, m_query.perpage, m_query.postFiltering, false, nullptr, 0, previousPage));
 
 	return true;
 }
@@ -89,6 +90,12 @@ QList<QSharedPointer<Image>> PackLoader::next()
 		page->load(false);
 		loop.exec();
 		emit finishedPage(page);
+
+		// Skip pages without any API, for example if they all require to be logged in
+		if (!page->isValid()) {
+			page->deleteLater();
+			continue;
+		}
 
 		// Add results to the data object
 		for (const QSharedPointer<Image> &img : page->images()) {

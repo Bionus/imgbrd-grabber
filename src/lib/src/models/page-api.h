@@ -36,6 +36,7 @@ class PageApi : public QObject
 
 		explicit PageApi(Page *parentPage, Profile *profile, Site *site, Api *api, SearchQuery query, int page = 1, int limit = 25, PostFilter postFiltering = PostFilter(), bool smart = false, QObject *parent = nullptr, int pool = 0, PageInformation lastPageInformation = {});
 		PageInformation pageInformation() const;
+		const PageInformation &lastPageInformation() const;
 		void setLastPage(const PageInformation& info);
 		const QList<QSharedPointer<Image>> &images() const;
 		bool isImageCountSure() const;

@@ -271,10 +271,13 @@ void FavoritesTab::getPage()
 	QList<QSharedPointer<Page>> pages = this->getPagesToDownload();
 	for (const QSharedPointer<Page> &page : pages) {
 		const QStringList search = (m_currentTags + " " + m_settings->value("add").toString().toLower().trimmed()).split(' ', Qt::SkipEmptyParts);
-		const int perpage = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
+		const int total = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
+		const int perPage = qMax(total, ui->spinImagesPerPage->value());
 		const QStringList postFiltering = postFilter(true);
 
-		emit batchAddGroup(DownloadQueryGroup(m_settings, search, ui->spinPage->value(), perpage, perpage, postFiltering, page->site()));
+		DownloadQueryGroup group(m_settings, search, ui->spinPage->value(), perPage, total, postFiltering, page->site());
+		group.previousPage = page->lastPageInformation();
+		emit batchAddGroup(group);
 	}
 }
 void FavoritesTab::getAll()

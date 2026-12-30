@@ -4,22 +4,27 @@
 #include <QScopedPointer>
 #include <QSettings>
 #include <QSharedPointer>
+#include <functional>
 #include "custom-network-access-manager.h"
+#include "downloader/download-query-group.h"
 #include "models/page.h"
 #include "models/profile.h"
 #include "models/site.h"
+#include "tabs/favorites-tab.h"
+#include "tabs/pool-tab.h"
 #include "tabs/tag-tab.h"
 #include "catch.h"
 #include "source-helpers.h"
 
 
-class TestTagTab : public TagTab
+template <class Tab>
+class TestTab : public Tab
 {
 	public:
-		using TagTab::TagTab;
+		using Tab::Tab;
 
-		void setPage(int page) { ui_spinPage->setValue(page); }
-		QSharedPointer<Page> lastPage(const QString &site) const { return m_pages.value(site).last(); }
+		void setPage(int page) { this->ui_spinPage->setValue(page); }
+		QSharedPointer<Page> lastPage(const QString &site) const { return this->m_pages.value(site).last(); }
 
 		bool waitForResults() const
 		{
@@ -29,7 +34,7 @@ class TestTagTab : public TagTab
 				QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
 
 				bool loaded = true;
-				for (const auto &pages : m_pages) {
+				for (const auto &pages : this->m_pages) {
 					loaded = loaded && pages.last()->isLoaded();
 				}
 				if (loaded) {
@@ -39,6 +44,48 @@ class TestTagTab : public TagTab
 			return false;
 		}
 };
+
+/**
+ * Load the 11th page of Gelbooru, fail to load the 12th one, retry, and download it.
+ */
+template <class Tab>
+void testRetryAndGetPage(TestTab<Tab> &tab, const std::function<void()> &search, const QString &tags)
+{
+	const QString resultsFile = "tests/resources/pages/gelbooru.com/results.xml";
+	const QString url = "https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=" + tags + " id%3A%3C3889484";
+
+	QList<DownloadQueryGroup> groups;
+	QObject::connect(&tab, &SearchTab::batchAddGroup, [&groups](const DownloadQueryGroup &group) { groups.append(group); });
+
+	tab.setImagesPerPage(100);
+	tab.setPostFilter(QStringList() << "no_such_tag"); // Do not load any thumbnail
+	tab.setPage(11);
+
+	CustomNetworkAccessManager::NextFiles.enqueue(resultsFile);
+	search();
+	REQUIRE(tab.waitForResults());
+	REQUIRE(tab.lastPage("gelbooru.com")->pageInformation().minId == 3889484);
+
+	// No file to answer this page
+	tab.nextPage();
+	REQUIRE(tab.lastPage("gelbooru.com")->url().toString() == url);
+	REQUIRE(tab.waitForResults());
+	REQUIRE(tab.lastPage("gelbooru.com")->pageImageCount() == 0);
+
+	CustomNetworkAccessManager::NextFiles.enqueue(resultsFile);
+	tab.load();
+	REQUIRE(tab.lastPage("gelbooru.com")->url().toString() == url);
+	REQUIRE(tab.waitForResults());
+	REQUIRE(tab.lastPage("gelbooru.com")->pageImageCount() > 0);
+
+	// The download starts from the same post
+	tab.getPage();
+	REQUIRE(groups.count() == 1);
+	REQUIRE(groups.first().page == 12);
+	REQUIRE(groups.first().perpage == 100);
+	REQUIRE(groups.first().previousPage.page == 11);
+	REQUIRE(groups.first().previousPage.minId == 3889484);
+}
 
 
 TEST_CASE("SearchTab")
@@ -60,7 +107,7 @@ TEST_CASE("SearchTab")
 
 	SECTION("Continue each site from its own last page")
 	{
-		TestTagTab tab(profile.data(), nullptr, nullptr);
+		TestTab<TagTab> tab(profile.data(), nullptr, nullptr);
 		tab.setSources(QList<Site*> { gelbooru, danbooru });
 		tab.setImagesPerPage(100);
 		tab.setPostFilter(QStringList() << "no_such_tag"); // Do not load any thumbnail
@@ -77,6 +124,26 @@ TEST_CASE("SearchTab")
 		tab.nextPage();
 		REQUIRE(tab.lastPage("gelbooru.com")->page() == 12);
 		REQUIRE(tab.lastPage("gelbooru.com")->url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test id%3A%3C3889484"));
-		REQUIRE(tab.waitForResults());
+	}
+
+	SECTION("Retry and download a page past the limit in a tag tab")
+	{
+		TestTab<TagTab> tab(profile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { gelbooru });
+		testRetryAndGetPage<TagTab>(tab, [&tab]() { tab.setTags("test"); }, "test");
+	}
+
+	SECTION("Retry and download a page past the limit in a favorites tab")
+	{
+		TestTab<FavoritesTab> tab(profile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { gelbooru });
+		testRetryAndGetPage<FavoritesTab>(tab, [&tab]() { tab.setTags("test"); }, "test");
+	}
+
+	SECTION("Retry and download a page past the limit in a pool tab")
+	{
+		TestTab<PoolTab> tab(profile.data(), nullptr, nullptr);
+		tab.setSources(QList<Site*> { danbooru }); // The site of the pool does not have to be selected
+		testRetryAndGetPage<PoolTab>(tab, [&tab]() { tab.setPool(123, "gelbooru.com"); }, "pool%3A123");
 	}
 }

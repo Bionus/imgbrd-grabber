@@ -13,6 +13,7 @@
 #include <QStackedWidget>
 #include <QWidget>
 #include "models/image.h"
+#include "models/page-information.h"
 #include "models/search-query/search-query.h"
 
 
@@ -171,7 +172,7 @@ class SearchTab : public QWidget
 		QMap<ImagePreview*, QSharedPointer<Image>> m_thumbnailsLoading;
 		QList<QSharedPointer<Image>> m_images;
 		QMap<QString, QList<QSharedPointer<Page>>> m_pages;
-		QMap<QString, QSharedPointer<Page>> m_lastPages;
+		QMap<QString, PageInformation> m_lastPages;
 		QMap<Site*, QLabel*> m_siteLabels;
 		QMap<Site*, QVBoxLayout*> m_siteLayouts;
 		QMap<Page*, FixedSizeGridLayout*> m_layouts;

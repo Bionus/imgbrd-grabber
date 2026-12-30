@@ -47,6 +47,8 @@ PageInformation PageApi::pageInformation() const
 	return ret;
 }
 
+const PageInformation &PageApi::lastPageInformation() const { return m_lastPageInformation; }
+
 void PageApi::setLastPage(const PageInformation& info)
 {
 	m_lastPageInformation = info;

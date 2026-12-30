@@ -360,6 +360,11 @@ void SearchTab::finishedLoading(Page *page)
 		return;
 	}
 
+	// Remember the last page of each site with results, as the next one can continue from it
+	if (page->pageImageCount() > 0) {
+		m_lastPages.insert(page->website(), page->pageInformation());
+	}
+
 	// Filter images depending on tabs
 	QList<QSharedPointer<Image>> validImages;
 	int filteredImages = 0;
@@ -1291,14 +1296,9 @@ void SearchTab::loadTags(SearchQuery query)
 		query.tags.append(m_settings->value("add").toString().trimmed().split(" ", Qt::SkipEmptyParts));
 	}
 
-	// Save previous pages, unless they are from another search
-	const bool sameQuery = query == m_lastQuery;
-	m_lastPages.clear();
-	for (Site *sel : qAsConst(m_selectedSources)) {
-		const QString &site = sel->url();
-		if (sameQuery && m_pages.contains(site)) {
-			m_lastPages.insert(site, m_pages[site].last());
-		}
+	// Forget the previous pages if they are from another search
+	if (query != m_lastQuery) {
+		m_lastPages.clear();
 	}
 
 	clear();
@@ -1386,12 +1386,11 @@ void SearchTab::loadPage()
 		}
 
 		// Previous page of this site, as the IDs of the other sites are not related
-		const QList<QSharedPointer<Page>> loadedPages = m_pages.value(site->url());
-		const QSharedPointer<Page> lastPage = loadedPages.isEmpty() ? m_lastPages.value(site->url()) : loadedPages.last();
+		const PageInformation lastPage = m_lastPages.value(site->url());
 
 		// Load results
 		const QStringList postFiltering = postFilter(true);
-		Page *page = new Page(m_profile, site, m_sites.values(), query, currentPage, perPage, postFiltering, false, this);
+		Page *page = new Page(m_profile, site, m_sites.values(), query, currentPage, perPage, postFiltering, false, this, 0, lastPage);
 		connect(page, &Page::finishedLoading, this, &SearchTab::finishedLoading);
 		connect(page, &Page::failedLoading, this, &SearchTab::failedLoading);
 		connect(page, &Page::httpsRedirect, this, &SearchTab::httpsRedirect);
@@ -1403,10 +1402,10 @@ void SearchTab::loadPage()
 		}
 
 		// Keep pointer to the new page
-		if (!lastPage.isNull()) {
-			page->setLastPage(lastPage->pageInformation());
-		}
 		if (!m_pages.contains(page->website())) {
+			if (lastPage.page > 0) {
+				page->setLastPage(lastPage);
+			}
 			m_pages.insert(page->website(), QList<QSharedPointer<Page>>());
 		}
 		m_pages[page->website()].append(QSharedPointer<Page>(page));

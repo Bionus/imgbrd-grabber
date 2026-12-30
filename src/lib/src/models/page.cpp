@@ -120,6 +120,11 @@ PageInformation Page::pageInformation() const
 	return m_pageApis[m_currentApi]->pageInformation();
 }
 
+const PageInformation &Page::lastPageInformation() const
+{
+	return m_pageApis[m_currentApi]->lastPageInformation();
+}
+
 void Page::setLastPage(const PageInformation& info)
 {
 	for (PageApi *api : qAsConst(m_pageApis)) {

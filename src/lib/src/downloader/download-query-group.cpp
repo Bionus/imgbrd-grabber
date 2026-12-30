@@ -33,6 +33,15 @@ void DownloadQueryGroup::write(QJsonObject &json, bool saveProgress) const
 	json["query"] = jsonQuery;
 
 	json["page"] = page;
+	if (previousPage.page > 0) {
+		json["previousPage"] = QJsonObject {
+			{ "page", previousPage.page },
+			{ "minId", QString::number(previousPage.minId) },
+			{ "maxId", QString::number(previousPage.maxId) },
+			{ "minDate", previousPage.minDate },
+			{ "maxDate", previousPage.maxDate },
+		};
+	}
 	json["perpage"] = perpage;
 	json["total"] = total;
 	json["postFiltering"] = QJsonArray::fromStringList(postFiltering);
@@ -54,6 +63,13 @@ bool DownloadQueryGroup::read(const QJsonObject &json, Profile *profile)
 	query.read(json.contains("query") ? json["query"].toObject() : json, profile);
 
 	page = json["page"].toInt();
+	const QJsonObject jsonPreviousPage = json["previousPage"].toObject();
+	previousPage = {};
+	previousPage.page = jsonPreviousPage["page"].toInt();
+	previousPage.minId = jsonPreviousPage["minId"].toString().toULongLong();
+	previousPage.maxId = jsonPreviousPage["maxId"].toString().toULongLong();
+	previousPage.minDate = jsonPreviousPage["minDate"].toString();
+	previousPage.maxDate = jsonPreviousPage["maxDate"].toString();
 	perpage = json["perpage"].toInt();
 	total = json["total"].toInt();
 	getBlacklisted = json["getBlacklisted"].toBool();

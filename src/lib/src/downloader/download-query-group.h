@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include "downloader/download-query.h"
+#include "models/page-information.h"
 #include "models/search-query/search-query.h"
 
 
@@ -29,6 +30,7 @@ class DownloadQueryGroup : public DownloadQuery
 		// Public members
 		SearchQuery query;
 		int page;
+		PageInformation previousPage {}; // The first page can need it to continue after the last ID
 		int perpage;
 		int total;
 		QStringList postFiltering;

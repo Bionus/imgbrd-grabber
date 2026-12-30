@@ -26,6 +26,7 @@ class Page : public QObject
 		explicit Page(Profile *profile, Site *site, const QList<Site*> &sites, SearchQuery query, int page = 1, int limit = 25, const QStringList &postFiltering = QStringList(), bool smart = false, QObject *parent = nullptr, int pool = 0, const PageInformation &lastPageInformation = {});
 		~Page() override;
 		PageInformation pageInformation() const;
+		const PageInformation &lastPageInformation() const;
 		void setLastPage(const PageInformation &info);
 		void fallback(bool loadIfPossible = true);
 		void load(bool rateLimit = false);

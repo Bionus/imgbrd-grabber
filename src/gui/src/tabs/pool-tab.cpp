@@ -148,12 +148,15 @@ void PoolTab::getPage()
 		return;
 	}
 
-	const int perPage = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
+	const int total = unloaded ? ui->spinImagesPerPage->value() : page->pageImageCount();
+	const int perPage = qMax(total, ui->spinImagesPerPage->value());
 	const QStringList tags = ("pool:" + QString::number(ui->spinPool->value()) + " " + m_search->toPlainText() + " " + m_settings->value("add").toString().trimmed()).split(' ', Qt::SkipEmptyParts);
 	const QStringList postFiltering = postFilter(true);
 	Site *site = m_sites.value(ui->comboSites->currentText());
 
-	emit batchAddGroup(DownloadQueryGroup(m_settings, tags, ui->spinPage->value(), perPage, perPage, postFiltering, site));
+	DownloadQueryGroup group(m_settings, tags, ui->spinPage->value(), perPage, total, postFiltering, site);
+	group.previousPage = page->lastPageInformation();
+	emit batchAddGroup(group);
 }
 void PoolTab::getAll()
 {

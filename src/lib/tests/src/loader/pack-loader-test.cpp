@@ -3,6 +3,7 @@
 #include <QTimer>
 #include "custom-network-access-manager.h"
 #include "loader/pack-loader.h"
+#include "models/page.h"
 #include "models/profile.h"
 #include "models/site.h"
 #include "models/source.h"
@@ -130,6 +131,47 @@ TEST_CASE("PackLoader")
 		REQUIRE(loader.hasNext());
 		REQUIRE(loader.next().isEmpty());
 		REQUIRE(!loader.hasNext());
+	}
+
+	SECTION("NoValidApi")
+	{
+		setupSource("Gelbooru (0.2)");
+		setupSite("Gelbooru (0.2)", "gelbooru.com");
+
+		Source source("tests/resources/sites/Gelbooru (0.2)");
+		Site site("gelbooru.com", &source, profile);
+
+		SearchQuery search(QStringList() << "test");
+		search.endpoint = "no_such_endpoint";
+		DownloadQueryGroup query(search, 1, 100, 100, QStringList(), false, &site, "%md5%.%ext%", "");
+
+		PackLoader loader(profile, query, 100, nullptr);
+		loader.start(false);
+		REQUIRE(loader.next().isEmpty());
+		REQUIRE(!loader.hasNext());
+	}
+
+	SECTION("PreviousPage")
+	{
+		setupSource("Gelbooru (0.2)");
+		setupSite("Gelbooru (0.2)", "gelbooru.com");
+
+		Source source("tests/resources/sites/Gelbooru (0.2)");
+		Site site("gelbooru.com", &source, profile);
+
+		// Download a page past the limit of the API, which was loaded from the last ID of the previous page
+		DownloadQueryGroup query(QStringList() << "test", 12, 100, 1, QStringList(), false, &site, "%md5%.%ext%", "");
+		query.previousPage.page = 11;
+		query.previousPage.minId = 3889484;
+
+		QString url;
+		PackLoader loader(profile, query, 100, nullptr);
+		QObject::connect(&loader, &PackLoader::finishedPage, [&url](Page *page) { url = page->url().toString(); });
+
+		CustomNetworkAccessManager::NextFiles.enqueue("tests/resources/pages/gelbooru.com/results.xml");
+		loader.start(false);
+		REQUIRE(loader.next().count() == 1);
+		REQUIRE(url == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test id%3A%3C3889484"));
 	}
 
 	SECTION("Galleries")
