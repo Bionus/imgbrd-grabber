@@ -22,7 +22,7 @@ int main(int argc, char *argv[])
 	Logger::getInstance().initialize();
 
 	Profile profile(savePath());
-	profile.purgeTemp(24 * 60 * 60, 7 * 24 * 60 * 60);
+	profile.purgeTemp(24 * 60 * 60);
 
 	QMap<QString, QString> params;
 	QStringList positionalArgs;

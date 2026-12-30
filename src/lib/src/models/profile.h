@@ -43,7 +43,7 @@ class Profile : public QObject
 
 		// Temporary path
 		QString tempPath() const;
-		void purgeTemp(int maxAge, int maxWorkDirAge) const;
+		void purgeTemp(int maxAge, int maxWorkDirAge = 7 * 24 * 60 * 60) const;
 
 		// Favorite management
 		void addFavorite(const Favorite &fav);
