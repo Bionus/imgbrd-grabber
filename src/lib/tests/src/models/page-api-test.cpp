@@ -76,6 +76,7 @@ TEST_CASE("PageApi")
 	{
 		Site *site = profile->getSites().value("gelbooru.com");
 		REQUIRE(site != nullptr);
+		site->setAutoLogin(false);
 
 		const QStringList tags = QStringList() << "test" << "tag";
 		const PostFilter filter(QStringList() << "rating:explicit");
@@ -101,7 +102,7 @@ TEST_CASE("PageApi")
 		// The next page starts after the last ID
 		PageApi next(&page, profile, site, site->getApis().first(), tags, 12, 100, filter);
 		next.setLastPage(information);
-		REQUIRE(next.url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test tag id:<3889484"));
+		REQUIRE(next.url().toString() == QString("https://gelbooru.com/index.php?page=dapi&s=post&q=index&limit=100&pid=0&tags=test tag id%3A%3C3889484"));
 
 		// Its counts include the previous pages
 		QSignalSpy nextSpy(&next, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));
@@ -122,6 +123,7 @@ TEST_CASE("PageApi")
 	{
 		Site *site = profile->getSites().value("gelbooru.com");
 		REQUIRE(site != nullptr);
+		site->setAutoLogin(false);
 
 		Api *api = nullptr;
 		for (Api *siteApi : site->getApis()) {
@@ -138,7 +140,7 @@ TEST_CASE("PageApi")
 		const QStringList tags = QStringList() << "test" << "tag";
 		Page page(profile, site, sites, tags);
 		PageApi pageApi(&page, profile, site, api, tags, 478, 100, PostFilter(), false, nullptr, 0, information);
-		REQUIRE(pageApi.url().toString() == QString("https://gelbooru.com/index.php?page=post&s=list&tags=test tag id:<1234&pid=0"));
+		REQUIRE(pageApi.url().toString() == QString("https://gelbooru.com/index.php?page=post&s=list&tags=test tag id%3A%3C1234&pid=0"));
 
 		// The site has 53555 pages left, including this one
 		QSignalSpy spy(&pageApi, SIGNAL(finishedLoading(PageApi*, PageApi::LoadResult)));

@@ -103,7 +103,7 @@ function completeImage(img: IImage): IImage {
 
 // Number of posts that can be skipped using the page number
 const maxHtmlOffset = 20000;
-const maxApiOffset = 200000; // Further pages all return the same posts
+const maxApiOffset = 200000; // On most sites, further pages all return the same posts
 const maxGelbooruApiOffset = 1000; // Further pages return an error
 
 /**
