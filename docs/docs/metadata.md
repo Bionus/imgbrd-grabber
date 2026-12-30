@@ -113,7 +113,7 @@ Grabber writes each result to a unique temporary file in the destination folder,
 
 For an existing file, Grabber checks both transfers before replacing either file. It cancels the update if the original media changed in size or modification time. Grabber renames the media and XMP separately. If the second rename fails, the media may already contain the new metadata.
 
-Grabber also checks the final XMP against the working copy. If a transfer, file verification or rename fails, Grabber keeps the working copy and logs its location. With updates enabled, a new post remains eligible for retry.
+Grabber also checks the final XMP against the working copy. If a transfer, file verification or rename fails, Grabber keeps the working copy and logs its location. The purge at startup removes these copies once their work directory is older than 7 days. With updates enabled, a new post remains eligible for retry.
 
 With the metadata database off, retrying a ugoira conversion from a saved ZIP only converts the animation. With the database on, Grabber writes metadata to the animation and records the post for offline repair if the ZIP matches a known MD5 for that post. This applies even when updates to existing files are off, because the animation is new. If you keep the ZIP, later metadata updates and missing-sidecar repairs check the converted animation against the registered MD5 before writing to it. Updating metadata does not run commands or write log files again.
 
