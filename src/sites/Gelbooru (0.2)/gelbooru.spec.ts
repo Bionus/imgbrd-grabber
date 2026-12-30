@@ -64,8 +64,9 @@ describe.each([["XML", xml, ""], ["JSON", json, "&json=1"]])("Gelbooru (0.2) %s 
 describe("Gelbooru (0.2) HTML search", () => {
     const url = (pid: number, tags: string) => "https://gelbooru.com/index.php?page=post&s=list&tags=" + tags + "&pid=" + pid;
 
-    it("uses the page number up to the limit", () => {
-        expect(searchUrl(html, "tag", 477, previousPage(476, 1234))).toEqual({ url: url(19992, "tag"), isContinuation: false });
+    it("uses the page number up to the limit without a previous page", () => {
+        expect(searchUrl(html, "tag", 12)).toEqual({ url: url(462, "tag"), isContinuation: false });
+        expect(searchUrl(html, "tag", 477)).toEqual({ url: url(19992, "tag"), isContinuation: false });
     });
 
     it("continues after the last ID past the limit", () => {
@@ -75,10 +76,6 @@ describe("Gelbooru (0.2) HTML search", () => {
     it("continues after the last ID past the limit of the API, which has another page size", () => {
         expect(searchUrl(html, "tag", 11, previousPage(10, 1234))).toEqual({ url: url(420, "tag"), isContinuation: false });
         expect(searchUrl(html, "tag", 12, previousPage(11, 1234))).toEqual({ url: url(0, "tag%20id%3A%3C1234"), isContinuation: true });
-    });
-
-    it("uses the page number past the limit of the API without a previous page", () => {
-        expect(searchUrl(html, "tag", 12)).toEqual({ url: url(462, "tag"), isContinuation: false });
     });
 
     it("does not continue after the last ID with another order", () => {
