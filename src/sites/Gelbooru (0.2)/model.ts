@@ -101,9 +101,10 @@ function completeImage(img: IImage): IImage {
     return img;
 }
 
-// Gelbooru refuses to go past these numbers of posts, for the API and the HTML pages respectively
-const maxApiOffset = 1000;
+// Number of posts that can be skipped using the page number
 const maxHtmlOffset = 20000;
+const maxApiOffset = 200000; // Further pages all return the same posts
+const maxGelbooruApiOffset = 1000; // Further pages return an error
 
 /**
  * Get the filter to add to a search to continue after the last ID of the previous page.
@@ -122,9 +123,9 @@ function getApiSearchUrl(api: string, query: ISearchQuery, opts: IUrlOptions, pr
         return { error: api + " API cannot search favorites" };
     }
 
-    // Other Gelbooru 0.2 sites do not limit their API
-    const maxOffset = /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(opts.baseUrl) ? maxApiOffset : -1;
+    const isGelbooru = /^https?:\/\/(?:www\.)?gelbooru\.com(?:\/|$)/i.test(opts.baseUrl);
     try {
+        const maxOffset = isGelbooru ? maxGelbooruApiOffset : maxApiOffset;
         const idFilter = getIdFilter(search, query.page, opts.limit, maxOffset, previous);
         const pid = idFilter ? 0 : query.page - 1;
         return {

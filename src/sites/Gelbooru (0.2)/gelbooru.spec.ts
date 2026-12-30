@@ -37,8 +37,10 @@ describe.each([["XML", xml, ""], ["JSON", json, "&json=1"]])("Gelbooru (0.2) %s 
         expect(searchUrl(api, "sort:id:desc", 12, previous)).toEqual({ url: url(0, "sort%3Aid%3Adesc%20id%3A%3C1234"), isContinuation: true });
     });
 
-    it("always uses the page number on other sites", () => {
-        expect(searchUrl(api, "tag", 500, previousPage(499, 1234), "https://safebooru.org")).toEqual({ url: url(499, "tag"), isContinuation: false });
+    it("uses the page number for longer on other sites", () => {
+        const baseUrl = "https://safebooru.org";
+        expect(searchUrl(api, "tag", 2001, previousPage(2000, 1234), baseUrl)).toEqual({ url: url(2000, "tag"), isContinuation: false });
+        expect(searchUrl(api, "tag", 2002, previousPage(2001, 1234), baseUrl)).toEqual({ url: url(0, "tag%20id%3A%3C1234"), isContinuation: true });
     });
 
     it("cannot search favorites", () => {
