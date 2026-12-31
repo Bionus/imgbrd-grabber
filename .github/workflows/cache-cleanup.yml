@@ -1,0 +1,39 @@
+name: Clean up compiler caches
+
+# Every build saves a new copy of its ccache or sccache folder. GitHub deletes the least recently used caches above 10 GB,
+# so many builds on one branch can push out the caches of the others, which then compile everything again.
+# This keeps the newest copy for each branch and job. It runs from the default branch after a build on any branch.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cache-cleanup
+
+jobs:
+  cleanup:
+    name: Delete older copies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete older copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" | jq -r '
+            "-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$" as $time
+            | [.[].actions_caches[] | select(.key | test("^s?ccache-[A-Za-z0-9_-]+" + $time))]
+            | group_by([.ref, (.key | sub($time; ""))])
+            | map(sort_by(.created_at) | .[:-1][])
+            | .[] | "\(.id) \(.size_in_bytes / 1e6 | floor) \(.ref) \(.key)"' > old.txt
+          while read -r id size ref key; do
+            echo "$size MB  $ref  $key"
+            # Another run or GitHub itself may have deleted it already
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || echo "::notice::$key was not deleted"
+          done < old.txt
+          awk '{ size += $2 } END { printf "%d older copies, %d MB\n", NR, size }' old.txt | tee -a "$GITHUB_STEP_SUMMARY"
